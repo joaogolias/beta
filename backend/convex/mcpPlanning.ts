@@ -2,7 +2,12 @@ import type { Doc, Id } from './_generated/dataModel';
 import type { QueryCtx } from './_generated/server';
 import { fail } from './alphabetDomain';
 import { aggregateStudyProgress } from '../../shared/studyProgress';
-import { JLPT_SKILLS, summarizeAttempt } from '../../shared/jlpt';
+import { getContentLanguage, getStudyLanguage } from '../../shared/languages';
+import {
+  JLPT_SKILLS,
+  summarizeAttempt,
+  paperTimingMode,
+} from '../../shared/jlpt';
 import {
   LIBRARY_READ_BYTES,
   PAGE_READ_BYTES,
@@ -18,7 +23,6 @@ import type {
 
 const MAX_CARDS = 1000;
 const categories = ['alphabet', 'vocabulary', 'grammar'] as const;
-const levels = ['N5', 'N4', 'N3', 'N2', 'N1'] as const;
 
 /** Each category has its own stable cursor; callers can combine IDs across categories. */
 export async function studyCardsForOwner(
@@ -47,10 +51,14 @@ export async function studyCardsForOwner(
     });
   const cards = page.page.filter(
     (card) =>
-      !filters.level ||
-      card.classifications.some(
-        (item) => item.scheme === 'jlpt' && item.level === filters.level,
-      ),
+      (!filters.language || getContentLanguage(card) === filters.language) &&
+      (!filters.level ||
+        card.classifications.some(
+          (item) =>
+            item.scheme ===
+              getStudyLanguage(card.language).classificationScheme &&
+            item.level === filters.level,
+        )),
   );
   const items = await Promise.all(
     cards.map(async (card) => {
@@ -174,10 +182,14 @@ export async function studyProgressForOwner(
     })),
   ].filter(
     (card) =>
-      !filters.level ||
-      card.classifications.some(
-        (item) => item.scheme === 'jlpt' && item.level === filters.level,
-      ),
+      (!filters.language || getContentLanguage(card) === filters.language) &&
+      (!filters.level ||
+        card.classifications.some(
+          (item) =>
+            item.scheme ===
+              getStudyLanguage(card.language).classificationScheme &&
+            item.level === filters.level,
+        )),
   );
   const stats = (
     await Promise.all(
@@ -202,10 +214,15 @@ export async function studyProgressForOwner(
       return [
         {
           id: card._id,
+          language: card.language,
           category: card.category,
           label: card.label.slice(0, 200),
           levels: card.classifications
-            .filter((item) => item.scheme === 'jlpt')
+            .filter(
+              (item) =>
+                item.scheme ===
+                getStudyLanguage(card.language).classificationScheme,
+            )
             .map((item) => item.level),
           attempts,
           correct: stat.correct,
@@ -233,7 +250,16 @@ export async function studyProgressForOwner(
         category,
       }),
     })),
-    byLevel: levels
+    byLevel: [
+      ...new Set(
+        (filters.language
+          ? [getStudyLanguage(filters.language)]
+          : cards.length
+            ? cards.map((card) => getStudyLanguage(card.language))
+            : [getStudyLanguage('ja')]
+        ).flatMap((definition) => [...definition.levels]),
+      ),
+    ]
       .filter((level) => !filters.level || level === filters.level)
       .map((level) => ({
         level,
@@ -252,9 +278,11 @@ export async function studyProgressForOwner(
 
 export function presentShikenPaper(paper: Doc<'jlptPapers'>) {
   return {
+    ...(paper.language ? { language: paper.language } : {}),
     id: paper._id,
     title: paper.title,
     level: paper.level,
+    timingMode: paperTimingMode(paper),
     ...(paper.description !== undefined
       ? { description: paper.description }
       : {}),
@@ -276,6 +304,9 @@ export function presentShikenPaper(paper: Doc<'jlptPapers'>) {
 export function presentShikenAttempt(attempt: Doc<'jlptAttempts'>) {
   const summary = summarizeAttempt(attempt);
   return {
+    ...(attempt.snapshot.language
+      ? { language: attempt.snapshot.language }
+      : {}),
     id: attempt._id,
     paperId: attempt.paperId,
     title: attempt.snapshot.title,

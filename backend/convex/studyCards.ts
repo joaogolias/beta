@@ -83,6 +83,7 @@ export async function studyCandidates(
   filters: StudyFilters,
   maxCandidates: number,
 ): Promise<StudyCard[]> {
+  const language = filters.language;
   if (filters.category === 'exam')
     fail(
       'VALIDATION',
@@ -96,11 +97,22 @@ export async function studyCandidates(
     filters.category === 'vocabulary' || filters.category === 'grammar'
       ? []
       : await readWithinBudget(
-          ctx.db
-            .query('alphabetCards')
-            .withIndex('by_ownerId_and_archived_and_sortKey', (q) =>
-              q.eq('ownerId', ownerId).eq('archived', false),
-            ),
+          language
+            ? ctx.db
+                .query('alphabetCards')
+                .withIndex('by_ownerId_and_archived_and_language', (q) => {
+                  const range = q.eq('ownerId', ownerId).eq('archived', false);
+                  return language.includes('-')
+                    ? range.eq('language', language)
+                    : range
+                        .gte('language', language)
+                        .lt('language', `${language}.`);
+                })
+            : ctx.db
+                .query('alphabetCards')
+                .withIndex('by_ownerId_and_archived_and_sortKey', (q) =>
+                  q.eq('ownerId', ownerId).eq('archived', false),
+                ),
           maxCandidates + 1,
           budget,
         );
@@ -111,11 +123,22 @@ export async function studyCandidates(
     filters.radical
       ? []
       : await readWithinBudget(
-          ctx.db
-            .query('vocabularyCards')
-            .withIndex('by_ownerId_and_archived_and_sortKey', (q) =>
-              q.eq('ownerId', ownerId).eq('archived', false),
-            ),
+          language
+            ? ctx.db
+                .query('vocabularyCards')
+                .withIndex('by_ownerId_and_archived_and_language', (q) => {
+                  const range = q.eq('ownerId', ownerId).eq('archived', false);
+                  return language.includes('-')
+                    ? range.eq('language', language)
+                    : range
+                        .gte('language', language)
+                        .lt('language', `${language}.`);
+                })
+            : ctx.db
+                .query('vocabularyCards')
+                .withIndex('by_ownerId_and_archived_and_sortKey', (q) =>
+                  q.eq('ownerId', ownerId).eq('archived', false),
+                ),
           maxCandidates + 1,
           budget,
         );
@@ -126,11 +149,22 @@ export async function studyCandidates(
     filters.radical
       ? []
       : await readWithinBudget(
-          ctx.db
-            .query('grammarCards')
-            .withIndex('by_ownerId_and_archived_and_sortKey', (q) =>
-              q.eq('ownerId', ownerId).eq('archived', false),
-            ),
+          language
+            ? ctx.db
+                .query('grammarCards')
+                .withIndex('by_ownerId_and_archived_and_language', (q) => {
+                  const range = q.eq('ownerId', ownerId).eq('archived', false);
+                  return language.includes('-')
+                    ? range.eq('language', language)
+                    : range
+                        .gte('language', language)
+                        .lt('language', `${language}.`);
+                })
+            : ctx.db
+                .query('grammarCards')
+                .withIndex('by_ownerId_and_archived_and_sortKey', (q) =>
+                  q.eq('ownerId', ownerId).eq('archived', false),
+                ),
           maxCandidates + 1,
           budget,
         );

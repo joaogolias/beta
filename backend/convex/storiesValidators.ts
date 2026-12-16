@@ -6,12 +6,25 @@ export const storyLevelValidator = v.union(
   v.literal('N3'),
   v.literal('N2'),
   v.literal('N1'),
+  v.literal('1'),
+  v.literal('1.5'),
+  v.literal('2'),
+  v.literal('2.5'),
+  v.literal('3'),
+  v.literal('3.5'),
+  v.literal('4'),
+  v.literal('4.5'),
+  v.literal('5'),
+  v.literal('5.5'),
+  v.literal('6'),
 );
+export const storyLanguageValidator = v.union(v.literal('ja'), v.literal('en'));
 export const storyStatusValidator = v.union(
   v.literal('new'),
   v.literal('completed'),
 );
 export const storyContentFields = {
+  language: v.optional(storyLanguageValidator),
   title: v.string(),
   level: storyLevelValidator,
   paragraphs: v.array(

@@ -4,12 +4,7 @@ import {
   useState,
   useSyncExternalStore,
 } from 'react';
-import {
-  useConvexConnectionState,
-  useMutation,
-  useQuery,
-  useOfflineStatus,
-} from '../offline/hooks';
+import { useMutation, useQuery, useOfflineStatus } from '../offline/hooks';
 import type { FunctionReturnType } from 'convex/server';
 import {
   AccessibilityInfo,
@@ -37,6 +32,8 @@ import type { StudyMode, StudyPreferences } from '../navigation/navigation';
 import { CategoryPicker } from '../vocabulary/CategoryPicker';
 import { palette } from '../theme';
 import { IbexMascot } from '../brand/IbexMascot';
+import { useStudyLanguage } from '../languages/context';
+import { getStudyLanguage } from '../../../shared/languages';
 
 export function StudySettings({
   mode,
@@ -51,22 +48,31 @@ export function StudySettings({
   onModeChange: (mode: StudyMode) => void;
   onStart: (sessionId: Id<'studySessions'>, questId?: Id<'quests'>) => void;
 }) {
-  const active = useQuery(api.study.active, {});
+  const { language, definition } = useStudyLanguage();
+  const active = useQuery(api.study.active, { language });
   const start = useMutation(api.study.start);
   const finish = useMutation(api.study.finish);
   const command = useCommand();
   const [adjustCards, setAdjustCards] = useState(false);
   const { level, category, order, limit } = preferences;
   const categoryLabel =
-    category === 'alphabet'
-      ? '漢字 · Kanji'
-      : category === 'vocabulary'
-        ? 'ことば · Kotoba'
-        : category === 'grammar'
-          ? '文法 · Bunpou'
-          : category === 'exam'
-            ? '試験 · Shiken'
-            : 'Kanji + Kotoba + Bunpou';
+    language === 'en'
+      ? {
+          all: 'Escrita + vocabulário + gramática',
+          alphabet: 'Escrita',
+          vocabulary: 'Vocabulário',
+          grammar: 'Gramática',
+          exam: 'Provas',
+        }[category]
+      : category === 'alphabet'
+        ? '漢字 · Kanji'
+        : category === 'vocabulary'
+          ? 'ことば · Kotoba'
+          : category === 'grammar'
+            ? '文法 · Bunpou'
+            : category === 'exam'
+              ? '試験 · Shiken'
+              : 'Kanji + Kotoba + Bunpou';
   return (
     <View style={settingsStyles.screen}>
       <View style={settingsStyles.heading}>
@@ -145,6 +151,7 @@ export function StudySettings({
               disabled={command.busy}
             />
             <LevelPicker
+              language={language}
               value={level}
               onChange={(next) => onPreferencesChange({ level: next })}
               disabled={command.busy}
@@ -233,13 +240,17 @@ export function StudySettings({
           >
             <Choice
               label={
-                category === 'grammar'
-                  ? 'Ordem de criação'
-                  : category === 'alphabet'
-                    ? 'Kun’yomi → on’yomi'
-                    : category === 'vocabulary'
-                      ? 'Hiragana → katakana'
-                      : 'Ordem da biblioteca'
+                language === 'en'
+                  ? category === 'grammar'
+                    ? 'Ordem de criação'
+                    : 'Ordem alfabética'
+                  : category === 'grammar'
+                    ? 'Ordem de criação'
+                    : category === 'alphabet'
+                      ? 'Kun’yomi → on’yomi'
+                      : category === 'vocabulary'
+                        ? 'Hiragana → katakana'
+                        : 'Ordem da biblioteca'
               }
               selected={order === 'sorted'}
               onPress={() => onPreferencesChange({ order: 'sorted' })}
@@ -256,7 +267,7 @@ export function StudySettings({
       </View>
       {command.error && <Notice error>{command.error}</Notice>}
       <Action
-        label="はじめる · Começar"
+        label={language === 'ja' ? 'はじめる · Começar' : 'Começar'}
         busy={command.busy}
         disabled={active === undefined || active !== null}
         onPress={() => {
@@ -268,9 +279,11 @@ export function StudySettings({
               mode,
               order,
               limit: count,
-              language: 'ja',
+              language,
               category,
-              ...(category === 'alphabet' ? { writingSystem: 'Hani' } : {}),
+              ...(category === 'alphabet'
+                ? { writingSystem: definition.writingSystem }
+                : {}),
               ...(level ? { level } : {}),
             });
             onStart(session._id);
@@ -304,7 +317,6 @@ export function StudySession({
   const rate = useMutation(api.study.rate);
   const undo = useMutation(api.study.undo);
   const finish = useMutation(api.study.finish);
-  const { isWebSocketConnected } = useConvexConnectionState();
   const command = useCommand();
   type Projection = FunctionReturnType<typeof api.study.current>;
   const [projectionState] = useState(() => createStudyProjection<Projection>());
@@ -343,10 +355,6 @@ export function StudySession({
   const goBack = () => {
     if (busy || !undoPresentationId) return;
     void command.run(async () => {
-      if (!isWebSocketConnected)
-        throw new Error(
-          'Não foi possível preparar o armazenamento deste aparelho. Tente novamente.',
-        );
       projectionState.beginAdvance();
       try {
         projectionState.acknowledge(
@@ -445,7 +453,15 @@ export function StudySession({
     <View style={studyStyles.session}>
       <View style={studyStyles.sessionHeader}>
         <View>
-          <Text style={studyStyles.eyebrow}>beta · ESTUDAR</Text>
+          <Text style={studyStyles.eyebrow}>
+            beta ·{' '}
+            {
+              getStudyLanguage(
+                presentation?.snapshot.language ?? session.filters.language,
+              ).name
+            }{' '}
+            · ESTUDAR
+          </Text>
           <Text accessibilityRole="header" style={studyStyles.sessionTitle}>
             {quest?.title ??
               (session.mode === 'direct'
@@ -484,10 +500,9 @@ export function StudySession({
       </View>
       {presentation ? (
         <StudyCard
-          key={`${presentation._id}:${revision}`}
+          key={`${sessionId}:${session.position}:${revision}`}
           presentation={presentation}
           remaining={session.total - session.position}
-          online={isWebSocketConnected}
           disabled={command.busy}
           onBusyChange={setCardBusy}
           onReveal={() =>

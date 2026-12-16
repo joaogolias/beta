@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { TOEFL_LEVELS } from '../../shared/languages';
 
 const text = z.string().min(1).max(2_000);
 const shortText = z.string().min(1).max(300);
@@ -25,13 +26,13 @@ export const contentSchema = z
       .string()
       .min(2)
       .max(64)
-      .describe('Idioma BCP-47, por exemplo ja.'),
+      .describe('Idioma BCP-47, por exemplo ja ou en.'),
     writingSystem: z
       .string()
       .min(1)
       .max(40)
       .describe(
-        'Sistema de escrita ISO 15924: Hani para kanji; Hira, Kana, Latn ou Hang no futuro.',
+        'Sistema de escrita ISO 15924: Hani para kanji japonês; Latn para escrita inglesa.',
       ),
     symbol: shortText.describe('Caractere ou símbolo, por exemplo 日.'),
     meanings: z.array(shortText).min(1).max(32),
@@ -60,8 +61,10 @@ export const contentSchema = z
       .array(
         z
           .object({
-            scheme: shortText.describe('jlpt para classificação japonesa.'),
-            level: shortText.describe('N5, N4, N3, N2 ou N1 para JLPT.'),
+            scheme: shortText.describe('jlpt para japonês; toefl para inglês.'),
+            level: shortText.describe(
+              'N5–N1 para JLPT; 1–6 em incrementos de 0,5 para TOEFL (ponto decimal).',
+            ),
           })
           .strict(),
       )
@@ -136,7 +139,12 @@ export const searchSchema = z
       .describe('Busca símbolo, significados, kun-yomi e on-yomi.'),
     language: z.string().max(40).optional(),
     writingSystem: z.string().max(40).optional(),
-    level: z.enum(['N5', 'N4', 'N3', 'N2', 'N1']).optional(),
+    level: z
+      .enum(['N5', 'N4', 'N3', 'N2', 'N1', ...TOEFL_LEVELS])
+      .optional()
+      .describe(
+        'Nível do idioma informado: JLPT para ja, TOEFL para en. Informe language en ao filtrar bandas TOEFL.',
+      ),
     reading: z
       .string()
       .max(200)
@@ -194,7 +202,7 @@ export const vocabularyContentSchema = z
       .string()
       .max(300)
       .describe(
-        'Leitura em hiragana ou katakana; vazia quando readingOmitted for true.',
+        'Leitura em kana para japonês, pronúncia livre para inglês; vazia quando readingOmitted for true.',
       ),
     readingOmitted: z.boolean().optional(),
     translations: translationsSchema.describe(

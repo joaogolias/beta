@@ -1,5 +1,7 @@
 import { Text, View } from 'react-native';
 import { Choice, ui } from '../alphabet/ui';
+import { useStudyLanguage } from '../languages/context';
+import type { StudyLanguage } from '../../../shared/languages';
 
 export type CardCategory =
   'all' | 'alphabet' | 'vocabulary' | 'grammar' | 'exam';
@@ -14,11 +16,15 @@ export function CategoryPicker({
   value,
   onChange,
   disabled,
+  language,
 }: {
   value: CardCategory;
   onChange: (value: CardCategory) => void;
   disabled?: boolean;
+  language?: StudyLanguage;
 }) {
+  const active = useStudyLanguage();
+  const japanese = (language ?? active.language) === 'ja';
   return (
     <View style={ui.field}>
       <Text style={ui.label}>Categoria</Text>
@@ -30,7 +36,11 @@ export function CategoryPicker({
         {categories.map((category) => (
           <Choice
             key={category.value}
-            label={category.label}
+            label={
+              category.value === 'alphabet' && !japanese
+                ? 'Escrita'
+                : category.label
+            }
             selected={category.value === value}
             onPress={() => onChange(category.value)}
             disabled={disabled}

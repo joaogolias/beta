@@ -18,6 +18,7 @@ import {
 import { CategoryPicker } from '../vocabulary/CategoryPicker';
 import { palette } from '../theme';
 import { RockTexture } from '../brand/RockTexture';
+import { useStudyLanguage } from '../languages/context';
 
 const categories = {
   all: 'Todos os cards',
@@ -40,11 +41,23 @@ export function ProgressScreen({
   onStudy: () => void;
   onLibrary: () => void;
 }) {
+  const { language } = useStudyLanguage();
+  const categoryNames =
+    language === 'ja'
+      ? categories
+      : {
+          all: 'Todos os cards',
+          alphabet: 'Escrita',
+          vocabulary: 'Vocabulário',
+          grammar: 'Gramática',
+          exam: 'Provas',
+        };
   const [category, setCategory] = useState<ProgressCategory>('all');
   const [level, setLevel] = useState<ProgressLevel | ''>('');
   const [archived, setArchived] = useState(false);
   const [showFilters, setShowFilters] = useState(false);
   const stats = useQuery(api.studyProgress.overview, {
+    language,
     category,
     archived,
     ...(level ? { level } : {}),
@@ -52,9 +65,11 @@ export function ProgressScreen({
   return (
     <View style={styles.screen}>
       <View style={styles.heading}>
-        <Text style={styles.eyebrow}>SHINCHOKU / PROGRESSO</Text>
+        <Text style={styles.eyebrow}>
+          {language === 'ja' ? 'SHINCHOKU / PROGRESSO' : 'PROGRESSO'}
+        </Text>
         <Text accessibilityRole="header" style={styles.title}>
-          進捗
+          {language === 'ja' ? '進捗' : 'Seu inglês'}
         </Text>
         <Text style={styles.intro}>
           Cada encontro{'\n'}deixa uma lembrança.
@@ -69,7 +84,7 @@ export function ProgressScreen({
           style={styles.filterToggle}
         >
           <View style={styles.filterSummary}>
-            <Text style={styles.filterCategory}>{categories[category]}</Text>
+            <Text style={styles.filterCategory}>{categoryNames[category]}</Text>
             <Text style={styles.filterDetail}>
               {level || 'Todos os níveis'} ·{' '}
               {archived ? 'Arquivados' : 'Ativos'}
@@ -82,7 +97,11 @@ export function ProgressScreen({
         {showFilters && (
           <View style={styles.filterControls}>
             <CategoryPicker value={category} onChange={setCategory} />
-            <LevelPicker value={level} onChange={setLevel} />
+            <LevelPicker
+              language={language}
+              value={level}
+              onChange={setLevel}
+            />
             <View
               style={ui.row}
               accessibilityRole="radiogroup"
@@ -108,11 +127,14 @@ export function ProgressScreen({
         <ProgressSummary stats={stats} archived={archived} />
       )}
       <Text style={ui.note}>
-        O histórico de cada card fica nos detalhes, em Kanji, Kotoba ou Bunpou.
-        Os filtros usam a classificação atual dos cards. Seus simulados têm um
-        histórico próprio em Shiken.
+        O histórico de cada card fica nos detalhes da sua biblioteca. Os filtros
+        usam a classificação atual dos cards. Seus simulados têm um histórico
+        próprio na área de provas.
       </Text>
-      <Action label="勉強 · Mais uma rodada" onPress={onStudy} />
+      <Action
+        label={language === 'ja' ? '勉強 · Mais uma rodada' : 'Mais uma rodada'}
+        onPress={onStudy}
+      />
       <Action secondary label="Explorar minha biblioteca" onPress={onLibrary} />
     </View>
   );
@@ -125,12 +147,15 @@ export function ProgressSummary({
   stats: ProgressOverview;
   archived: boolean;
 }) {
+  const { definition } = useStudyLanguage();
   return (
     <>
       <View style={styles.hero}>
         <RockTexture tone="dark" />
         <Text style={styles.heroEyebrow}>
-          {archived ? 'MEMÓRIAS GUARDADAS' : 'SEU JAPONÊS EM MOVIMENTO'}
+          {archived
+            ? 'MEMÓRIAS GUARDADAS'
+            : `SEU ${definition.name.toLocaleUpperCase('pt-BR')} EM MOVIMENTO`}
         </Text>
         <View style={styles.heroNumbers}>
           <Text style={styles.heroNumber}>{stats.studiedCards}</Text>

@@ -1,9 +1,13 @@
+import {
+  getContentLanguage,
+  getStudyLanguage,
+} from '../../../shared/languages';
+import { useStudyLanguage } from '../languages/context';
 import { useState } from 'react';
 import { useMutation, useQuery } from '../offline/hooks';
 import { Text, View } from 'react-native';
 import { api } from '../../../backend/convex/_generated/api';
 import type { Doc, Id } from '../../../backend/convex/_generated/dataModel';
-import { jlptLevels } from '../alphabet/form';
 import {
   Action,
   Choice,
@@ -58,14 +62,20 @@ function VocabularyEditor({
   onCancel: () => void;
 }) {
   // Keep the editing baseline stable when live queries receive remote changes.
+  const { language } = useStudyLanguage();
+  const definition = getStudyLanguage(
+    card ? getContentLanguage(card) : language,
+  );
   const [initialCard] = useState(card);
   const [draft, setDraft] = useState(() =>
-    initialCard ? draftFromCard(initialCard) : emptyDraft(),
+    initialCard
+      ? draftFromCard(initialCard)
+      : { ...emptyDraft(), readingOmitted: language !== 'ja' },
   );
   const create = useMutation(api.vocabulary.create);
   const update = useMutation(api.vocabulary.update);
   const command = useCommand();
-  const preview = suggestedFaces(draft, initialCard);
+  const preview = suggestedFaces(draft, initialCard, language);
   function change<K extends keyof VocabularyDraft>(
     key: K,
     value: VocabularyDraft[K],
@@ -75,7 +85,7 @@ function VocabularyEditor({
   return (
     <Panel
       title={card ? 'Editar vocabulário' : 'Novo vocabulário'}
-      detail="Palavras e expressões que você quer levar para o seu japonês."
+      detail={`Palavras e expressões em ${definition.name}.`}
     >
       {card && (
         <Text style={ui.note}>
@@ -86,7 +96,9 @@ function VocabularyEditor({
       <Field
         label="Palavra ou expressão"
         value={draft.expression}
-        placeholder="おはようございます"
+        placeholder={
+          definition.id === 'ja' ? 'おはようございます' : 'good morning'
+        }
         maxLength={300}
         editable={!command.busy}
         onChangeText={(value) => change('expression', value)}
@@ -100,10 +112,20 @@ function VocabularyEditor({
       />
       {!draft.readingOmitted && (
         <Field
-          label="Leitura em hiragana ou katakana"
+          label={
+            definition.id === 'ja'
+              ? 'Leitura em hiragana ou katakana'
+              : 'Pronúncia (opcional)'
+          }
           value={draft.reading}
-          placeholder="おはようございます"
-          hint="Informe a leitura em kana ou marque a opção acima para não incluí-la."
+          placeholder={
+            definition.id === 'ja' ? 'おはようございます' : 'good morning'
+          }
+          hint={
+            definition.id === 'ja'
+              ? 'Informe a leitura em kana ou marque a opção acima para não incluí-la.'
+              : 'Informe uma leitura ou pronúncia, se desejar.'
+          }
           maxLength={300}
           editable={!command.busy}
           onChangeText={(value) => change('reading', value)}
@@ -129,13 +151,15 @@ function VocabularyEditor({
         onChangeText={(value) => change('english', value)}
       />
       <View style={ui.field}>
-        <Text style={ui.label}>Níveis JLPT</Text>
+        <Text style={ui.label}>
+          Níveis {definition.classificationScheme.toUpperCase()}
+        </Text>
         <Text style={ui.note}>
-          Selecione os níveis deste vocabulário. Marcar N5 não inclui os outros
+          Selecione os níveis deste vocabulário. Um nível não inclui os outros
           níveis.
         </Text>
         <View style={ui.row}>
-          {jlptLevels.map((level) => (
+          {definition.levels.map((level) => (
             <Choice
               key={level}
               multiple
@@ -223,7 +247,9 @@ function VocabularyEditor({
                   id: initialCard._id,
                   patch: patchFromDraft(draft, initialCard),
                 })
-              : await create({ card: contentFromDraft(draft) });
+              : await create({
+                  card: contentFromDraft(draft, undefined, language),
+                });
             onSaved(saved._id);
           });
         }}

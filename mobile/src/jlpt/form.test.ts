@@ -17,6 +17,33 @@ import {
 } from './form';
 
 describe('JLPT paper editing', () => {
+  it('creates English objective practice with a TOEFL band and matching question formats', () => {
+    const draft = emptyPaper('en');
+    expect(draft).toMatchObject({
+      language: 'en',
+      level: '1',
+      timingMode: 'untimed',
+    });
+    expect(newQuestion('4.5', 'reading', 'english-reading').kind).toBe(
+      'toefl_reading',
+    );
+    const changed = changeLevel(
+      { ...draft, questions: [newQuestion('1', 'reading', 'english-reading')] },
+      '6',
+    );
+    expect(changed.questions[0].kind).toBe('toefl_reading');
+    expect(
+      paperFromDraft({ ...changed, title: 'English', questions: [] }),
+    ).toMatchObject({ language: 'en', level: '6' });
+  });
+  it('defaults new papers to no time limit and saves an explicit timing choice', () => {
+    const draft = { ...emptyPaper(), title: 'No meu ritmo' };
+    expect(draft.timingMode).toBe('untimed');
+    expect(paperFromDraft(draft).timingMode).toBe('untimed');
+    expect(patchFromDraft({ ...draft, timingMode: 'jlpt' }).timingMode).toBe(
+      'jlpt',
+    );
+  });
   it('reorders questions inside an area while preserving their identifiers and other areas', () => {
     const first = newQuestion('N5', 'reading', 'first');
     const vocabulary = newQuestion('N5', 'vocabulary', 'vocabulary');

@@ -1,3 +1,7 @@
+import {
+  getContentLanguage,
+  getStudyLanguage,
+} from '../../../shared/languages';
 import { Text, View } from 'react-native';
 import { useMutation, useQuery } from '../offline/hooks';
 import { api } from '../../../backend/convex/_generated/api';
@@ -24,13 +28,23 @@ export function ExamDetailScreen({
       <Notice error>Esta questão não está disponível na sua biblioteca.</Notice>
     );
   return (
-    <Panel title={card.title} detail="試験 · Shiken">
+    <Panel
+      title={card.title}
+      detail={getContentLanguage(card) === 'ja' ? '試験 · Shiken' : 'Tests'}
+    >
       <Text style={ui.note}>
         {card.classifications
-          .filter((item) => item.scheme === 'jlpt')
+          .filter(
+            (item) =>
+              item.scheme ===
+              getStudyLanguage(getContentLanguage(card)).classificationScheme,
+          )
           .map((item) => item.level)
           .join(' · ')}{' '}
-        · Japonês · Questão JLPT
+        · {getStudyLanguage(getContentLanguage(card)).name} · Questão{' '}
+        {getStudyLanguage(
+          getContentLanguage(card),
+        ).classificationScheme.toUpperCase()}
       </Text>
       {card.archived && (
         <Notice>

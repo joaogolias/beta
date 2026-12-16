@@ -1,19 +1,29 @@
 import {
   kindsFor,
   normalizePaper,
-  type JlptLevel,
+  type PaperLevel,
   type JlptSkill,
   type PaperInput,
   type PaperPatch,
 } from '../../../shared/jlpt';
+import {
+  getStudyLanguage,
+  type StudyLanguage,
+} from '../../../shared/languages';
 
 export type QuestionDraft = PaperInput['questions'][number];
 export type PaperDraft = PaperInput;
-export function emptyPaper(): PaperDraft {
-  return { title: '', level: 'N5', questions: [] };
+export function emptyPaper(language?: StudyLanguage): PaperDraft {
+  return {
+    ...(language ? { language } : {}),
+    title: '',
+    level: getStudyLanguage(language ?? 'ja').levels[0],
+    timingMode: 'untimed',
+    questions: [],
+  };
 }
 export function newQuestion(
-  level: JlptLevel,
+  level: PaperLevel,
   skill: JlptSkill,
   id: string,
 ): QuestionDraft {
@@ -27,7 +37,7 @@ export function newQuestion(
     explanation: '',
   };
 }
-export function changeLevel(draft: PaperDraft, level: JlptLevel): PaperDraft {
+export function changeLevel(draft: PaperDraft, level: PaperLevel): PaperDraft {
   return {
     ...draft,
     level,

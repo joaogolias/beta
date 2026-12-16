@@ -8,6 +8,10 @@ import type {
 } from '../backend/convex/vocabularyValidators';
 import { formatVocabularyFaces, isKanaReading } from './vocabulary';
 import {
+  matchesContentLevel,
+  normalizeClassifications,
+} from './contentLanguages';
+import {
   fail,
   normalizedSearch,
   normalizeFilters as normalizeAlphabetFilters,
@@ -77,6 +81,11 @@ export function normalizeContent(
     scheme: text(scheme, 'Classificação', 32).toLowerCase(),
     level: text(level, 'Nível', 32).toUpperCase(),
   }));
+  normalizeClassifications(
+    classifications,
+    language,
+    language.split('-')[0] === 'en',
+  );
   if (
     new Set(classifications.map(({ scheme, level }) => `${scheme}:${level}`))
       .size !== classifications.length
@@ -170,13 +179,7 @@ export function matchesFilters(
       !card.language.startsWith(`${filters.language}-`))
   )
     return false;
-  if (
-    filters.level &&
-    !card.classifications.some(
-      ({ scheme, level }) => scheme === 'jlpt' && level === filters.level,
-    )
-  )
-    return false;
+  if (!matchesContentLevel(card, filters)) return false;
   const terms = [
     ...(filters.query ? normalizedSearch(filters.query).split(/\s+/) : []),
     ...(filters.terms?.map(normalizedSearch) ?? []),

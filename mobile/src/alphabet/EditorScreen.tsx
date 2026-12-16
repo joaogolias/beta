@@ -7,7 +7,6 @@ import {
   contentFromDraft,
   draftFromCard,
   emptyDraft,
-  jlptLevels,
   kanjiDataFromDraft,
   type KanjiDraft,
 } from './form';
@@ -22,6 +21,11 @@ import {
   ui,
   useCommand,
 } from './ui';
+import {
+  getContentLanguage,
+  getStudyLanguage,
+} from '../../../shared/languages';
+import { useStudyLanguage } from '../languages/context';
 
 export function EditorScreen({
   cardId,
@@ -36,12 +40,6 @@ export function EditorScreen({
   if (cardId && card === undefined) return <Loading label="Abrindo o card…" />;
   if (cardId && !card)
     return <Notice error>Este card não está disponível.</Notice>;
-  if (card && card.details.kind !== 'kanji')
-    return (
-      <Notice>
-        Este tipo de alfabeto ainda não pode ser editado no aplicativo.
-      </Notice>
-    );
   return (
     <KanjiEditor
       key={cardId ?? 'new'}
@@ -61,6 +59,13 @@ function KanjiEditor({
   onSaved: (id: Id<'alphabetCards'>) => void;
   onCancel: () => void;
 }) {
+  const { language } = useStudyLanguage();
+  const definition = getStudyLanguage(
+    card ? getContentLanguage(card) : language,
+  );
+  const generic = card
+    ? card.details.kind === 'generic'
+    : definition.id !== 'ja';
   const [draft, setDraft] = useState(() =>
     card ? draftFromCard(card) : emptyDraft(),
   );
@@ -72,7 +77,7 @@ function KanjiEditor({
   }
   function save() {
     void command.run(async () => {
-      const content = contentFromDraft(draft, card);
+      const content = contentFromDraft(draft, card, language);
       const saved = card
         ? await update({ id: card._id, patch: content })
         : await create({ card: content });
@@ -81,8 +86,20 @@ function KanjiEditor({
   }
   return (
     <Panel
-      title={card ? 'Editar kanji' : 'Novo kanji'}
-      detail="Cadastre o kanji e seus significados. A frente e o verso ficam prontos automaticamente."
+      title={
+        generic
+          ? card
+            ? 'Editar caractere'
+            : 'Novo caractere'
+          : card
+            ? 'Editar kanji'
+            : 'Novo kanji'
+      }
+      detail={
+        generic
+          ? 'Cadastre o caractere e seus significados.'
+          : 'Cadastre o kanji e seus significados. A frente e o verso ficam prontos automaticamente.'
+      }
     >
       {card && (
         <Text style={ui.note}>
@@ -91,11 +108,11 @@ function KanjiEditor({
         </Text>
       )}
       <Field
-        label="Kanji"
+        label={generic ? 'Caractere' : 'Kanji'}
         value={draft.symbol}
         onChangeText={(value) => change('symbol', value)}
         editable={!command.busy}
-        placeholder="学"
+        placeholder={generic ? 'A' : '学'}
         maxLength={16}
       />
       <Field
@@ -108,12 +125,12 @@ function KanjiEditor({
         multiline
       />
       <View style={ui.field}>
-        <Text style={ui.label}>Níveis JLPT</Text>
-        <Text style={ui.note}>
-          Selecione um ou mais níveis em que este kanji aparece.
+        <Text style={ui.label}>
+          Níveis {definition.classificationScheme.toUpperCase()}
         </Text>
+        <Text style={ui.note}>Selecione um ou mais níveis deste conteúdo.</Text>
         <View style={ui.row}>
-          {jlptLevels.map((level) => (
+          {definition.levels.map((level) => (
             <Choice
               key={level}
               multiple
@@ -132,30 +149,58 @@ function KanjiEditor({
           ))}
         </View>
       </View>
-      <Field
-        label="Kun’yomi (opcional)"
-        hint="Leituras japonesas. Separe leituras com ponto e vírgula."
-        value={draft.kunYomi}
-        onChangeText={(value) => change('kunYomi', value)}
-        editable={!command.busy}
-        placeholder="まな.ぶ"
-      />
-      <Field
-        label="On’yomi (opcional)"
-        hint="Leituras de origem chinesa. Separe leituras com ponto e vírgula."
-        value={draft.onYomi}
-        onChangeText={(value) => change('onYomi', value)}
-        editable={!command.busy}
-        placeholder="ガク"
-      />
-      <Field
-        label="Radicais (opcional)"
-        hint="Separe vários radicais com ponto e vírgula."
-        value={draft.radicals}
-        onChangeText={(value) => change('radicals', value)}
-        editable={!command.busy}
-        placeholder="子"
-      />
+      {generic ? (
+        <>
+          <Field
+            label="Leituras (opcional)"
+            value={draft.readings ?? ''}
+            onChangeText={(value) => change('readings', value)}
+            editable={!command.busy}
+          />
+          <Field
+            label="Frente do card (opcional)"
+            hint="Se vazio, usa o caractere."
+            value={draft.front ?? ''}
+            onChangeText={(value) => change('front', value)}
+            editable={!command.busy}
+          />
+          <Field
+            label="Verso do card (opcional)"
+            hint="Se vazio, usa os significados."
+            value={draft.back ?? ''}
+            onChangeText={(value) => change('back', value)}
+            editable={!command.busy}
+            multiline
+          />
+        </>
+      ) : (
+        <>
+          <Field
+            label="Kun’yomi (opcional)"
+            hint="Leituras japonesas. Separe leituras com ponto e vírgula."
+            value={draft.kunYomi}
+            onChangeText={(value) => change('kunYomi', value)}
+            editable={!command.busy}
+            placeholder="まな.ぶ"
+          />
+          <Field
+            label="On’yomi (opcional)"
+            hint="Leituras de origem chinesa. Separe leituras com ponto e vírgula."
+            value={draft.onYomi}
+            onChangeText={(value) => change('onYomi', value)}
+            editable={!command.busy}
+            placeholder="ガク"
+          />
+          <Field
+            label="Radicais (opcional)"
+            hint="Separe vários radicais com ponto e vírgula."
+            value={draft.radicals}
+            onChangeText={(value) => change('radicals', value)}
+            editable={!command.busy}
+            placeholder="子"
+          />
+        </>
+      )}
       <Text accessibilityRole="header" style={ui.subtitle}>
         Exemplos
       </Text>
@@ -230,14 +275,31 @@ function KanjiEditor({
       <Text accessibilityRole="header" style={ui.subtitle}>
         Prévia do card
       </Text>
-      <Text style={ui.note}>
-        O kanji aparece na frente. Os significados, as leituras e os radicais
-        formam o verso.
-      </Text>
-      <KanjiPreview card={kanjiDataFromDraft(draft)} />
+      {!generic && (
+        <Text style={ui.note}>
+          O kanji aparece na frente. Os significados, as leituras e os radicais
+          formam o verso.
+        </Text>
+      )}
+      {generic ? (
+        <View style={ui.inset}>
+          <Text style={ui.label}>FRENTE</Text>
+          <Text style={ui.body}>{draft.front || draft.symbol || '—'}</Text>
+          <Text style={ui.label}>VERSO</Text>
+          <Text style={ui.body}>{draft.back || draft.meanings || '—'}</Text>
+        </View>
+      ) : (
+        <KanjiPreview card={kanjiDataFromDraft(draft)} />
+      )}
       {command.error && <Notice error>{command.error}</Notice>}
       <Action
-        label={card ? 'Salvar alterações' : 'Criar kanji'}
+        label={
+          card
+            ? 'Salvar alterações'
+            : generic
+              ? 'Criar caractere'
+              : 'Criar kanji'
+        }
         busy={command.busy}
         onPress={save}
       />

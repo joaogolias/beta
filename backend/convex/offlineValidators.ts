@@ -1,4 +1,5 @@
 import { v, type Infer } from 'convex/values';
+import { languagePreferenceFields } from './languageValidators';
 import {
   alphabetCreateValidator,
   alphabetPatchValidator,
@@ -36,6 +37,7 @@ const presentationFields = {
 };
 
 export const offlineCommandValidator = v.union(
+  v.object({ type: v.literal('languages.set'), ...languagePreferenceFields }),
   v.object({
     type: v.literal('story.progress'),
     questId: v.optional(v.string()),

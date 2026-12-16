@@ -40,18 +40,17 @@ test('archived queue entries do not inflate the displayed study total or current
 function create(revealed = false) {
   const reveal = vi.fn(async (): Promise<void> => undefined);
   const commit = vi.fn(async (): Promise<void> => undefined);
-  const online = vi.fn(() => true);
   const blocked = vi.fn(() => false);
   return {
     reveal,
     commit,
-    online,
+
     blocked,
     interaction: createStudyInteraction({
       revealed,
       reveal,
       commit,
-      online,
+
       blocked,
       describeError: () => 'Não foi possível salvar.',
     }),
@@ -105,29 +104,13 @@ describe('study card interaction', () => {
     expect(commit.mock.calls).toEqual([['partial'], ['correct']]);
   });
 
-  test('unavailable local storage and a failed reveal cannot expose or score the card', async () => {
-    const { interaction, online, reveal, commit } = create();
-    online.mockReturnValue(false);
-    expect(await interaction.reveal()).toBe(false);
-    expect(reveal).not.toHaveBeenCalled();
-    online.mockReturnValue(true);
+  test('a failed local reveal cannot expose or score the card', async () => {
+    const { interaction, reveal, commit } = create();
     reveal.mockRejectedValueOnce(new Error('network'));
     expect(await interaction.reveal()).toBe(false);
     expect(await interaction.advance('correct')).toBe(false);
     expect(commit).not.toHaveBeenCalled();
     expect(interaction.getSnapshot().phase).toBe('front');
-  });
-
-  test('losing study availability before a swipe preserves the revealed card for retry', async () => {
-    const { interaction, online, commit } = create(true);
-    online.mockReturnValue(false);
-    expect(await interaction.advance('partial')).toBe(false);
-    expect(commit).not.toHaveBeenCalled();
-    expect(interaction.getSnapshot().phase).toBe('ready');
-    expect(interaction.getSnapshot().error).toContain('modo offline');
-    online.mockReturnValue(true);
-    expect(await interaction.advance('partial')).toBe(true);
-    expect(commit).toHaveBeenCalledExactlyOnceWith('partial');
   });
 
   test('an external command blocks both revealing and rating until it finishes', async () => {

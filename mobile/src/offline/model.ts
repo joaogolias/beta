@@ -1,4 +1,8 @@
 import type { Doc } from '../../../backend/convex/_generated/dataModel';
+import {
+  sameStudyContext,
+  validateLanguagePreferences,
+} from '../../../shared/languages';
 import type { OfflineCommand } from '../../../backend/convex/offlineValidators';
 import * as alphabet from '../../../shared/alphabetContent';
 import * as vocabulary from '../../../shared/vocabularyContent';
@@ -24,7 +28,10 @@ export type Card =
   | Doc<'vocabularyCards'>
   | Doc<'grammarCards'>
   | Doc<'examCards'>;
-export type CachedProfile = Pick<Doc<'users'>, '_id' | 'name' | 'email'>;
+export type CachedProfile = Pick<
+  Doc<'users'>,
+  '_id' | 'name' | 'email' | 'enabledLanguages' | 'activeLanguage'
+>;
 export type Data = {
   profile: CachedProfile;
   cards: Card[];
@@ -47,6 +54,8 @@ export type Pending = {
   id: string;
   command: OfflineCommand;
   sent?: OfflineCommand;
+  /** Retain rejected actions while other practice contexts synchronize. */
+  conflict?: { message: string; canForce: boolean; kind: 'card' | 'session' };
 };
 export type Saved = {
   version: 1;
@@ -358,6 +367,10 @@ export function applyLocal(
   replay = false,
 ): unknown {
   const id = (value: string) => resolveId(value, aliases);
+  if (command.type === 'languages.set') {
+    Object.assign(data.profile, validateLanguagePreferences(command));
+    return data.profile;
+  }
   if (isJlptCommand(command)) return applyJlptLocal(data, command, aliases);
   if (isStoryCommand(command)) return applyStoryLocal(data, command, replay);
   if (command.type === 'card.create') {
@@ -452,7 +465,9 @@ export function applyLocal(
     return card;
   }
   if (command.type === 'study.start') {
-    const active = data.sessions.find((s) => s.status === 'active');
+    const active = data.sessions.find(
+      (s) => s.status === 'active' && sameStudyContext(s, command),
+    );
     if (active && !command.questId)
       throw new Error(
         'Retome ou encerre a sessão atual antes de começar outra.',
@@ -521,7 +536,12 @@ export function applyLocal(
     )
       throw new Error('Só é possível voltar à última resposta.');
     if (
-      data.sessions.some((s) => s._id !== session._id && s.status === 'active')
+      data.sessions.some(
+        (s) =>
+          s._id !== session._id &&
+          s.status === 'active' &&
+          sameStudyContext(s, session),
+      )
     )
       throw new Error('Encerre a sessão atual antes de voltar à anterior.');
     const rating = presentation.rating;
@@ -652,7 +672,17 @@ export function localQuery(
   )
     return data.cards.find((c) => c._id === id(args.id)) ?? null;
   if (name === 'study:active')
-    return data.sessions.find((s) => s.status === 'active') ?? null;
+    return (
+      data.sessions.find(
+        (s) =>
+          s.status === 'active' &&
+          sameStudyContext(s, {
+            filters: args,
+            questId:
+              typeof args.questId === 'string' ? args.questId : undefined,
+          }),
+      ) ?? null
+    );
   if (name === 'study:current') return projection(data, id(args.sessionId));
   if (name === 'study:progress')
     return data.stats.find((s) => s.cardId === id(args.cardId)) ?? null;

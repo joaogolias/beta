@@ -10,6 +10,10 @@ import { useConvex } from 'convex/react';
 import { api } from '../../../backend/convex/_generated/api';
 import type { Id } from '../../../backend/convex/_generated/dataModel';
 import {
+  getContentLanguage,
+  type StudyLanguage,
+} from '../../../shared/languages';
+import {
   storySummary,
   type StoryLevel,
   type StorySummary,
@@ -17,7 +21,11 @@ import {
 import { useOfflineContext } from '../offline/Provider';
 import { mergeStoryProgress } from '../offline/stories';
 
-type Filters = { level?: StoryLevel; status?: 'all' | 'new' | 'completed' };
+type Filters = {
+  language?: StudyLanguage;
+  level?: StoryLevel;
+  status?: 'all' | 'new' | 'completed';
+};
 const errorText = (cause: unknown) =>
   cause instanceof Error
     ? cause.message
@@ -55,6 +63,7 @@ function useStore() {
 }
 const matches = (s: StorySummary, filters: Filters) =>
   !s.archived &&
+  getContentLanguage(s) === (filters.language ?? 'ja') &&
   (!filters.level || s.level === filters.level) &&
   (filters.status === 'completed'
     ? s.progress?.completedAt !== undefined
@@ -65,9 +74,10 @@ const matches = (s: StorySummary, filters: Filters) =>
 /** Catalogue pages are fetched on entry, refresh or explicit pagination, never polled. */
 export function useStories(filters: Filters) {
   const client = useConvex();
-  const { engine, state, online, offlineMode } = useStore();
-  const offline = !online || offlineMode;
+  const { engine, state, online } = useStore();
+  const offline = !online;
   const key = JSON.stringify([
+    filters.language ?? 'ja',
     filters.level ?? null,
     filters.status ?? 'all',
     state.status.lastSyncedAt,
@@ -105,6 +115,7 @@ export function useStories(filters: Filters) {
       try {
         const result = await boundedRequest(
           client.query(api.stories.list, {
+            language: filters.language ?? 'ja',
             level: filters.level,
             status: filters.status ?? 'all',
             paginationOpts: { numItems: 20, cursor },
@@ -133,7 +144,7 @@ export function useStories(filters: Filters) {
         if (sequence === request.current) pending.current = false;
       }
     },
-    [client, key, filters.level, filters.status],
+    [client, key, filters.language, filters.level, filters.status],
   );
   useEffect(() => {
     if (!offline) void fetchPage(null, false);
@@ -221,27 +232,14 @@ export function useStories(filters: Filters) {
 
 export function useStory(id: string, questId?: string) {
   const client = useConvex();
-  const {
-    engine,
-    state,
-    online,
-    offlineMode,
-    switchingMode,
-    retry: flush,
-  } = useStore();
+  const { engine, state, online, retry: flush } = useStore();
   const [attempt, setAttempt] = useState(0);
   const [request, setRequest] = useState<{
     key: string;
     missing: boolean;
     error: string | null;
   }>({ key: '', missing: false, error: null });
-  const requestKey = JSON.stringify([
-    id,
-    questId ?? null,
-    online,
-    offlineMode,
-    attempt,
-  ]);
+  const requestKey = JSON.stringify([id, questId ?? null, online, attempt]);
   const cached = state.data?.stories?.find(
     (s) => s.id === id && s.questId === questId,
   );
@@ -249,23 +247,14 @@ export function useStory(id: string, questId?: string) {
     state.data?.storyProgress?.find(
       (p) => p.storyId === id && p.questId === questId,
     ) ?? null;
-  const hasPending = state.saved?.queue.some(
-    ({ command }) =>
-      'storyId' in command &&
-      command.storyId === id &&
-      command.questId === questId,
-  );
-  // Mounting the reader saves its first paragraph. Reconcile a never-started
-  // online story first so that automatic checkpoint cannot pin a stale edition.
+  // A downloaded edition is ready to read immediately. Connectivity changes
+  // refresh in the background and must never replace the text being studied.
   const waitingForEdition =
-    online &&
-    !offlineMode &&
-    request.key !== requestKey &&
-    (!cached || (!progress && !hasPending));
+    !state.status.ready || (online && !cached && request.key !== requestKey);
   useEffect(() => engine.retainStory(id, questId), [engine, id, questId]);
   useEffect(() => {
     let active = true;
-    if (!online || offlineMode) return;
+    if (!online) return;
     void boundedRequest(
       client.query(api.stories.get, {
         id: id as Id<'stories'>,
@@ -274,7 +263,16 @@ export function useStory(id: string, questId?: string) {
     )
       .then(async (result) => {
         if (!active) return;
-        if (result)
+        const opened = engine
+          .getSnapshot()
+          .data?.stories?.find(
+            (story) => story.id === id && story.questId === questId,
+          );
+        if (
+          result &&
+          (!opened ||
+            (opened.contentVersion ?? 1) === (result.story.contentVersion ?? 1))
+        )
           await engine.acceptRemoteStory(
             result.story,
             result.progress,
@@ -294,22 +292,17 @@ export function useStory(id: string, questId?: string) {
     return () => {
       active = false;
     };
-  }, [client, engine, id, questId, online, offlineMode, requestKey]);
+  }, [client, engine, id, questId, online, requestKey]);
   const mutate = useCallback(
     async (name: string, args: Record<string, unknown>) => {
-      if (switchingMode) throw new Error('Aguarde a mudança de modo terminar.');
-      if (!online && !offlineMode)
-        throw new Error(
-          'Ative o modo offline nas configurações para continuar lendo sem internet.',
-        );
       await engine.mutate(name, {
         id,
         ...(questId ? { questId } : {}),
         ...args,
       });
-      if (!offlineMode) flush();
+      if (online) flush();
     },
-    [engine, id, questId, online, offlineMode, switchingMode, flush],
+    [engine, id, questId, online, flush],
   );
   return {
     story: waitingForEdition ? undefined : (cached ?? null),

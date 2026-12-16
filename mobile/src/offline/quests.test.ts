@@ -181,6 +181,60 @@ async function answer(engine: OfflineEngine, sessionId: Id<'studySessions'>) {
 }
 
 describe('predetermined quest sets offline', () => {
+  it('keeps a downloaded quest usable after a long offline backlog and a restart', async () => {
+    const card = kanji(1);
+    const h = harness(base([card], [quest([card._id])]));
+    const backlog: Saved['queue'] = Array.from({ length: 2_000 }, (_, i) => ({
+      id: `previous-${i}`,
+      command: {
+        type: 'languages.set',
+        enabledLanguages: ['ja'],
+        activeLanguage: 'ja',
+      },
+    }));
+    h.disk().queue = backlog;
+    await h.engine.load();
+    const run = await start(h.engine);
+    await answer(h.engine, run.sessionId);
+    const reopened = h.restart();
+    await reopened.load();
+    expect(reopened.getSnapshot().status.pending).toBe(backlog.length + 3);
+    expect(h.disk().queue.slice(0, backlog.length)).toEqual(backlog);
+    expect(reopened.getSnapshot().data!.quests![0].completedCardIds).toEqual([
+      card._id,
+    ]);
+  });
+  it('allows a no-deadline quest to start and finish selected cards and a story long after creation', async () => {
+    const selected = quest([kanji(1)._id], {
+      dueAt: undefined,
+      storyIds: ['story-one'],
+    });
+    const h = harness({
+      ...base([kanji(1)], [selected]),
+      stories: [reading()],
+    });
+    h.setNow(365 * 86_400_000);
+    await h.engine.load();
+    const run = await start(h.engine);
+    await answer(h.engine, run.sessionId);
+    expect(
+      await h.engine.mutate('quests:start', { id: selected.id }),
+    ).toMatchObject({ kind: 'story', storyId: 'story-one' });
+    const action = { id: 'story-one', questId: selected.id };
+    await h.engine.mutate('stories:answer', {
+      ...action,
+      questionId: 'q1',
+      optionId: 'a',
+    });
+    await h.engine.mutate('stories:complete', action);
+    expect(h.engine.getSnapshot().data!.quests![0].completedAt).toBeDefined();
+    const restarted = h.restart();
+    await restarted.load();
+    expect(restarted.getSnapshot().data!.quests![0]).toMatchObject({
+      completedCardIds: [kanji(1)._id],
+      completedStoryIds: ['story-one'],
+    });
+  });
   it('keeps already-journaled reading work when a remote quest becomes terminal before its first acknowledgement', async () => {
     for (const terminal of [
       { cancelledAt: 200 },
@@ -557,9 +611,10 @@ describe('predetermined quest sets offline', () => {
     expect(
       engine.getSnapshot().data!.sessions.find((s) => s._id === one.sessionId)
         ?.status,
-    ).toBe('ended');
+    ).toBe('active');
     await answer(engine, two.sessionId);
     const resumed = await start(engine);
+    expect(resumed).toEqual(one);
     expect(
       projection(engine.getSnapshot().data!, resumed.sessionId).presentation
         ?.cardId,

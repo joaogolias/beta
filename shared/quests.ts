@@ -1,10 +1,12 @@
 /** A session is a technical batch; a quest can contain any number of targets. */
 export const QUEST_BATCH_CARDS = 100;
 export type QuestSnapshot = {
+  /** Optional for snapshots saved before multilingual quests. */
+  languages?: ('ja' | 'en')[];
   id: string;
   title: string;
   startsAt: number;
-  dueAt: number;
+  dueAt?: number;
   timeZone: string;
   createdAt: number;
   updatedAt: number;
@@ -59,7 +61,7 @@ export function canCreditQuest(
     quest.completedAt === undefined &&
     Number.isFinite(activity.occurredAt) &&
     activity.occurredAt >= Math.max(quest.createdAt, quest.startsAt) &&
-    activity.occurredAt < quest.dueAt
+    (quest.dueAt === undefined || activity.occurredAt < quest.dueAt)
   );
 }
 

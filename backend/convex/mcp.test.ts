@@ -1562,7 +1562,7 @@ describe('remote grammar MCP', () => {
           explanation: 'Condição alternativa.',
           examples: [{ text: 'Texto alternativo.' }],
           shortExplanation: 'Resposta alternativa.',
-          classifications: [{ scheme: 'jlpt', level: 'N4' }],
+          classifications: [{ scheme: 'toefl', level: '4' }],
         },
       ];
       const ids: string[] = [];
@@ -2131,6 +2131,33 @@ describe('MCP quests and personal study planning', () => {
         storyIds: [first.id],
         completedStoryIds: [],
       });
+      const { dueAt, ...withoutDeadline } = plannedQuest(
+        [],
+        'quest-shiken:untimed',
+      );
+      void dueAt;
+      const untimedArgs = {
+        quest: { ...withoutDeadline, paperIds: [paper._id] },
+      };
+      const untimed = questResultSchema.parse(
+        (
+          await client.callTool({
+            name: 'create_quest',
+            arguments: untimedArgs,
+          })
+        ).structuredContent,
+      ).quest;
+      expect(untimed.dueAt).toBeUndefined();
+      expect(
+        questResultSchema.parse(
+          (
+            await client.callTool({
+              name: 'create_quest',
+              arguments: untimedArgs,
+            })
+          ).structuredContent,
+        ).quest,
+      ).toEqual(untimed);
       const storyId = await backend.run(async (ctx) =>
         ctx.db.normalizeId('stories', first.id),
       );
@@ -2187,7 +2214,7 @@ describe('MCP quests and personal study planning', () => {
       }
       expect(
         await backend.run((ctx) => ctx.db.query('quests').collect()),
-      ).toHaveLength(2);
+      ).toHaveLength(3);
     } finally {
       await client.close();
       await reader.close();
@@ -3067,6 +3094,7 @@ describe('MCP Shiken authorship', () => {
         ).structuredContent,
       ).paper;
       expect(created.questionCount).toBe(4);
+      expect(created.timingMode).toBe('untimed');
       const repeated = shikenPaperResultSchema.parse(
         (
           await client.callTool({
@@ -4055,6 +4083,89 @@ describe('MCP personal stories', () => {
       expect(
         await backend.run((ctx) => ctx.db.query('stories').collect()),
       ).toEqual([]);
+    } finally {
+      await client.close();
+    }
+  });
+});
+
+describe('multilingual card MCP', () => {
+  test('creates English writing, vocabulary and grammar and searches TOEFL bands independently', async () => {
+    const backend = createTestBackend();
+    const scope = `openid ${READ_SCOPE} ${WRITE_SCOPE} ${VOCABULARY_READ_SCOPE} ${VOCABULARY_WRITE_SCOPE} ${GRAMMAR_READ_SCOPE} ${GRAMMAR_WRITE_SCOPE}`;
+    const client = await connect(backend, await accessToken({ scope }));
+    const classifications = [{ scheme: 'toefl', level: '3.5' }];
+    const cases = [
+      {
+        kind: 'alphabet',
+        card: {
+          language: 'en',
+          writingSystem: 'Latn',
+          symbol: 'A',
+          meanings: ['letra A'],
+          examples: [],
+          front: 'A',
+          back: 'letra A',
+          details: { kind: 'generic', readings: [] },
+          classifications,
+        },
+      },
+      {
+        kind: 'vocabulary',
+        card: {
+          language: 'en',
+          expression: 'however',
+          readingOmitted: true,
+          translations: { pt: ['contudo'] },
+          examples: [],
+          classifications,
+        },
+      },
+      {
+        kind: 'grammar',
+        card: {
+          language: 'en',
+          title: 'Present perfect',
+          explanation: 'Uma relação com o presente.',
+          examples: [],
+          classifications,
+        },
+      },
+    ];
+    try {
+      for (const { kind, card } of cases) {
+        const created = await client.callTool({
+          name: `create_${kind}`,
+          arguments: { card },
+        });
+        expect(created.isError, kind).not.toBe(true);
+        expect(created.structuredContent).toMatchObject({
+          card: { id: expect.any(String), language: 'en', classifications },
+        });
+        const found = await client.callTool({
+          name: `search_${kind}`,
+          arguments: { language: 'en', level: '3.5' },
+        });
+        expect(found.isError, kind).not.toBe(true);
+        expect(found.structuredContent).toMatchObject({
+          items: [expect.objectContaining({ language: 'en', classifications })],
+        });
+        const otherBand = await client.callTool({
+          name: `search_${kind}`,
+          arguments: { language: 'en', level: '4' },
+        });
+        expect(otherBand.structuredContent).toMatchObject({ items: [] });
+        const japanese = await client.callTool({
+          name: `search_${kind}`,
+          arguments: { language: 'ja', level: 'N5' },
+        });
+        expect(japanese.structuredContent).toMatchObject({ items: [] });
+        const wrongLevel = await client.callTool({
+          name: `search_${kind}`,
+          arguments: { language: 'en', level: 'N5' },
+        });
+        expect(wrongLevel.isError).toBe(true);
+      }
     } finally {
       await client.close();
     }

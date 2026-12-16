@@ -3,7 +3,7 @@ import { Text, View } from 'react-native';
 import { Action, Notice, ui } from '../alphabet/ui';
 import { downloadMedia, getCachedMedia, type CachedMedia } from './media.web';
 import { assertMediaDownloadAllowed } from './mediaPolicy';
-import { useOfflineStatus } from '../offline/hooks';
+import { useMediaAccess } from './useMediaAccess';
 
 type ListeningPlayerProps = {
   url: string;
@@ -18,9 +18,7 @@ export function ListeningPlayer(props: ListeningPlayerProps) {
 }
 
 function QuestionAudio({ url, disabled = false }: ListeningPlayerProps) {
-  const { online, offlineMode, switchingMode, assertCanEditLibrary } =
-    useOfflineStatus();
-  const canDownload = online && !offlineMode && !switchingMode;
+  const { online: canDownload, assertOnline } = useMediaAccess();
   const [media, setMedia] = useState<CachedMedia | null>(null);
   const [checking, setChecking] = useState(true);
   const [downloading, setDownloading] = useState(false);
@@ -28,10 +26,18 @@ function QuestionAudio({ url, disabled = false }: ListeningPlayerProps) {
   const audio = useRef<HTMLAudioElement>(null);
   useEffect(() => {
     let current = true;
-    void getCachedMedia(url)
-      .then((value) => {
-        if (current) setMedia(value);
-      })
+    async function prepare() {
+      const cached = await getCachedMedia(url);
+      if (!current) return;
+      setMedia(cached);
+      setError(null);
+      if (cached || !canDownload) return;
+      setDownloading(true);
+      const assertCanDownload = () => assertMediaDownloadAllowed(assertOnline);
+      const downloaded = await downloadMedia(url, { assertCanDownload });
+      if (current) setMedia(downloaded);
+    }
+    void prepare()
       .catch((cause) => {
         if (current)
           setError(
@@ -41,12 +47,15 @@ function QuestionAudio({ url, disabled = false }: ListeningPlayerProps) {
           );
       })
       .finally(() => {
-        if (current) setChecking(false);
+        if (current) {
+          setChecking(false);
+          setDownloading(false);
+        }
       });
     return () => {
       current = false;
     };
-  }, [url]);
+  }, [url, canDownload, assertOnline]);
   useEffect(() => {
     if (disabled) audio.current?.pause();
   }, [disabled]);
@@ -63,8 +72,7 @@ function QuestionAudio({ url, disabled = false }: ListeningPlayerProps) {
     setError(null);
     audio.current?.pause();
     try {
-      const assertCanDownload = () =>
-        assertMediaDownloadAllowed(assertCanEditLibrary);
+      const assertCanDownload = () => assertMediaDownloadAllowed(assertOnline);
       assertCanDownload();
       setMedia(await downloadMedia(url, { force, assertCanDownload }));
     } catch (cause) {
@@ -131,10 +139,7 @@ function QuestionAudio({ url, disabled = false }: ListeningPlayerProps) {
         </>
       )}
       {!canDownload && !media && !checking && (
-        <Text style={ui.note}>
-          Conecte à internet e saia do modo offline nas configurações para
-          baixar este áudio.
-        </Text>
+        <Text style={ui.note}>Conecte à internet para baixar este áudio.</Text>
       )}
       {error && (
         <>

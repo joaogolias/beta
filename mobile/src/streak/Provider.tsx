@@ -13,7 +13,6 @@ import { AppState } from 'react-native';
 import Storage from 'expo-sqlite/kv-store';
 import { useConvexConnectionState, useMutation, useQuery } from 'convex/react';
 import { api } from '../../../backend/convex/_generated/api';
-import { useOfflineContext } from '../offline/Provider';
 import {
   activityDay,
   captureActivity,
@@ -62,17 +61,18 @@ export function StreakProvider({
   const [retry, setRetry] = useState(0);
   const [nativeError, setNativeError] = useState<string | null>(null);
   const { isWebSocketConnected } = useConvexConnectionState();
-  const { offlineMode, switchingMode } = useOfflineContext();
-  const canSync = onlineAuthenticated && !offlineMode && !switchingMode;
   const syncAllowed = useRef(false);
   useLayoutEffect(() => {
-    syncAllowed.current = canSync && isWebSocketConnected;
+    syncAllowed.current = onlineAuthenticated && isWebSocketConnected;
     return () => {
       syncAllowed.current = false;
     };
-  }, [canSync, isWebSocketConnected]);
+  }, [onlineAuthenticated, isWebSocketConnected]);
   const record = useMutation(api.streak.record);
-  const remote = useQuery(api.streak.current, canSync ? {} : 'skip');
+  const remote = useQuery(
+    api.streak.current,
+    onlineAuthenticated ? {} : 'skip',
+  );
   const ready = Boolean(state.saved);
   const remindersEnabled = state.saved?.remindersEnabled ?? false;
   const summary = useMemo(
@@ -114,13 +114,13 @@ export function StreakProvider({
     if (remote && ready) void store.receive(remote);
   }, [remote, ready, store]);
   useEffect(() => {
-    if (canSync && isWebSocketConnected)
+    if (onlineAuthenticated && isWebSocketConnected)
       void store.sync(
         (activities) => record({ activities }),
         () => syncAllowed.current,
       );
   }, [
-    canSync,
+    onlineAuthenticated,
     isWebSocketConnected,
     state.saved?.pending.length,
     retry,

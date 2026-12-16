@@ -1,10 +1,15 @@
+import {
+  getContentLanguage,
+  getStudyLanguage,
+  type ProficiencyLevel,
+} from '../../../shared/languages';
+import { useStudyLanguage } from '../languages/context';
 import { useState } from 'react';
 import { useMutation, useQuery } from '../offline/hooks';
 import { Text, View } from 'react-native';
 import { api } from '../../../backend/convex/_generated/api';
 import type { Doc, Id } from '../../../backend/convex/_generated/dataModel';
 import { formatGrammarFaces } from '../../../shared/grammar';
-import { jlptLevels, type JlptLevel } from '../alphabet/form';
 import {
   Action,
   Choice,
@@ -30,7 +35,7 @@ export function GrammarEditorScreen({
   onCancel,
 }: {
   cardId?: Id<'grammarCards'>;
-  initialLevel?: JlptLevel | '';
+  initialLevel?: ProficiencyLevel | '';
   onSaved: (id: Id<'grammarCards'>) => void;
   onCancel: () => void;
 }) {
@@ -57,10 +62,14 @@ function GrammarEditor({
   onCancel,
 }: {
   card?: Doc<'grammarCards'>;
-  initialLevel?: JlptLevel | '';
+  initialLevel?: ProficiencyLevel | '';
   onSaved: (id: Id<'grammarCards'>) => void;
   onCancel: () => void;
 }) {
+  const { language } = useStudyLanguage();
+  const definition = getStudyLanguage(
+    card ? getContentLanguage(card) : language,
+  );
   const [initialCard] = useState(card);
   const [draft, setDraft] = useState(() =>
     initialCard
@@ -80,7 +89,11 @@ function GrammarEditor({
   return (
     <Panel
       title={card ? 'Editar gramática' : 'Nova gramática'}
-      detail="文法 · Bunpou — suas estruturas, explicações e exemplos."
+      detail={
+        definition.id === 'ja'
+          ? '文法 · Bunpou — suas estruturas, explicações e exemplos.'
+          : 'Grammar — suas estruturas, explicações e exemplos.'
+      }
     >
       {card && (
         <Text style={ui.note}>
@@ -114,12 +127,14 @@ function GrammarEditor({
         onChangeText={(value) => change('shortExplanation', value)}
       />
       <View style={ui.field}>
-        <Text style={ui.label}>Níveis JLPT</Text>
+        <Text style={ui.label}>
+          Níveis {definition.classificationScheme.toUpperCase()}
+        </Text>
         <Text style={ui.note}>
           Selecione pelo menos um nível. Cada nível é independente.
         </Text>
         <View style={ui.row}>
-          {jlptLevels.map((level) => (
+          {definition.levels.map((level) => (
             <Choice
               key={level}
               multiple
@@ -213,7 +228,9 @@ function GrammarEditor({
                   id: initialCard._id,
                   patch: patchFromDraft(draft, initialCard),
                 })
-              : await create({ card: contentFromDraft(draft) });
+              : await create({
+                  card: contentFromDraft(draft, undefined, language),
+                });
             onSaved(saved._id);
           });
         }}

@@ -1,6 +1,24 @@
 import { z } from 'zod';
 
-const level = z.enum(['N5', 'N4', 'N3', 'N2', 'N1']);
+const level = z.enum([
+  'N5',
+  'N4',
+  'N3',
+  'N2',
+  'N1',
+  '1',
+  '1.5',
+  '2',
+  '2.5',
+  '3',
+  '3.5',
+  '4',
+  '4.5',
+  '5',
+  '5.5',
+  '6',
+]);
+const language = z.enum(['ja', 'en']);
 const id = z.string().min(1).max(128);
 const contentId = z.string().regex(/^[A-Za-z0-9_-]{1,80}$/);
 const timestamp = z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER);
@@ -17,17 +35,10 @@ const segment = z
       .string()
       .min(1)
       .max(200)
-      // Keep Unicode script validation on the server: JSON Schema consumers
-      // may reject \p escapes or evaluate pattern without JavaScript's u flag.
-      .refine(
-        (text) =>
-          /^[\p{Script=Hiragana}\p{Script=Katakana}ー・\s]+$/u.test(text),
-        'Informe uma leitura em hiragana ou katakana.',
-      )
       .refine((text) => text.trim().length > 0)
       .optional()
       .describe(
-        'Leitura contextual em kana, fornecida pelo autor para este trecho. Nunca deduza de kanji isolado.',
+        'Leitura contextual fornecida pelo autor; use kana para japonês. Nunca deduza de caractere isolado.',
       ),
   })
   .strict();
@@ -68,6 +79,11 @@ const question = z
       });
   });
 const contentFields = {
+  language: language
+    .optional()
+    .describe(
+      'Idioma do texto; ausente significa japonês. Inglês usa níveis TOEFL de 1 a 6 em incrementos de 0,5.',
+    ),
   title: z.string().trim().min(1).max(160),
   level,
   paragraphs: z.array(paragraph).min(1).max(200),
@@ -83,6 +99,35 @@ const content = z
   })
   .strict()
   .superRefine((value, ctx) => {
+    const japanese = value.language !== 'en';
+    if (japanese !== /^N[1-5]$/.test(value.level))
+      ctx.addIssue({
+        code: 'custom',
+        path: ['level'],
+        message: 'Use nível JLPT para japonês ou faixa TOEFL para inglês.',
+      });
+    if (japanese)
+      value.paragraphs.forEach((paragraph, paragraphIndex) =>
+        paragraph.segments.forEach((segment, segmentIndex) => {
+          if (
+            segment.reading &&
+            !/^[\p{Script=Hiragana}\p{Script=Katakana}ー・\s]+$/u.test(
+              segment.reading,
+            )
+          )
+            ctx.addIssue({
+              code: 'custom',
+              path: [
+                'paragraphs',
+                paragraphIndex,
+                'segments',
+                segmentIndex,
+                'reading',
+              ],
+              message: 'Informe uma leitura em hiragana ou katakana.',
+            });
+        }),
+      );
     for (const key of ['paragraphs', 'questions'] as const)
       if (new Set(value[key].map((item) => item.id)).size !== value[key].length)
         ctx.addIssue({
@@ -127,6 +172,7 @@ export const storyUpdateSchema = z
   .strict();
 export const storyListSchema = z
   .object({
+    language: language.optional(),
     level: level.optional(),
     status: z.enum(['all', 'new', 'completed']).default('all'),
     archived: z.boolean().default(false),
@@ -176,6 +222,7 @@ export const storyListResultSchema = z.object({
         id,
         contentVersion: z.number().int().positive().optional(),
         title: z.string(),
+        language: language.optional(),
         level,
         paragraphCount: z.number().int().nonnegative(),
         questionCount: z.number().int().nonnegative(),

@@ -1,7 +1,15 @@
 # Quests (BETA-25)
 
+BETA-28: quests pertencem à conta e são globais. Podem combinar caracteres,
+vocabulário, gramática, provas e histórias de japonês e inglês na mesma seleção.
+O app identifica os idiomas da quest e abre cada conteúdo no seu idioma e nível
+próprios, mesmo quando o idioma não está entre os favoritos do usuário. Trocar
+de idioma não filtra a lista nem altera o crédito da quest. O campo opcional
+`languages` dos snapshots é calculado pelo servidor na criação; o cliente não
+o define. Quests antigas sem esse campo seguem compatíveis com japonês.
+
 Quests são conjuntos fixos de atividades escolhidas para uma pessoa treinar dentro de
-um prazo. Há um atalho para **Quests** nas abas **Kanji, Kotoba, Bunpou e Shiken**,
+um prazo opcional. Há um atalho para **Quests** nas abas **Kanji, Kotoba, Bunpou e Shiken**,
 além do acesso em **Benkyou**. Cada ocorrência guarda os IDs exatos de
 Kanji, Kotoba e Bunpou, em qualquer combinação e quantidade. Também pode incluir
 simulados específicos do Shiken e histórias do Monogatari, inclusive uma seleção
@@ -41,9 +49,9 @@ as preferências.
   confirmar a conclusão; a nota não impede o crédito. A quest registra os IDs
   em `completedStoryIds` e só conclui quando os três conjuntos estiverem completos.
 - As respostas já dadas ficam guardadas para retomada. **Continuar** abre o que
-  falta. É possível alternar entre várias quests; iniciar outro estudo encerra a
-  sessão anterior, preservando os alvos já respondidos. Um simulado em andamento
-  deve ser finalizado antes de iniciar outro; não é concluído automaticamente.
+  falta. É possível alternar entre várias quests e idiomas; cada contexto mantém
+  sua sessão ou prova ativa. Iniciar uma quest não encerra nem conclui uma prática
+  avulsa ou de outra quest. No mesmo contexto, a tentativa em andamento é retomada.
 - Não há limite de 100 cards por quest, nem cota por tipo. Conjuntos grandes são
   percorridos em partes internas, com continuação automática e sem conclusão
   intermediária. Permanecem os limites técnicos de armazenamento e tamanho de
@@ -96,13 +104,10 @@ Em **Concluídas**, **Consultar histórico completo** busca páginas anteriores
 somente quando solicitado e com conexão. A mesma consulta atende conquistas e
 encerradas, sem duplicar quests já presentes no aparelho. O texto diferencia
 histórico recente, páginas ainda incompletas e uma lista integralmente vazia;
-offline, o histórico recente continua acessível. Enquanto houver atividades
-pendentes de sincronização, a consulta anterior também fica limitada ao histórico
-recente e informa o motivo; a interface não confunde esse cache com uma lista
-completa sem conquistas.
+offline, o histórico recente continua acessível. Com conexão, é possível consultar o histórico completo mesmo enquanto há respostas aguardando envio. A lista preserva o progresso local das quests recentes.
 
 `startsAt` e `dueAt` são instantes UTC em milissegundos; `timeZone` é um fuso IANA.
-Valem atividades desde `max(createdAt, startsAt)` até antes de `dueAt`. Não há
+Valem atividades desde `max(createdAt, startsAt)` até antes de `dueAt`, quando informado. Omitir `dueAt` cria uma quest sem prazo: ela permanece disponível até ser concluída ou cancelada. Não há
 crédito retroativo. Ao expirar ou cancelar, ainda é possível terminar a prática
 em andamento, mas ela não ganha novos créditos de quest nem inicia a próxima
 parte automaticamente.
@@ -125,8 +130,11 @@ atividade, sujeito à validação pelo servidor, e não o momento do envio. Reen
 não duplicam progresso. Os resultados confirmados reconciliam o estado local.
 O catálogo e os alvos precisam estar no aparelho para iniciar sem conexão.
 
-As bibliotecas seguem a atualização na abertura/segundo plano e por gesto manual.
-Não foi adicionado polling. O cache guarda quests recentes e programadas, com
+As bibliotecas seguem a atualização na abertura/retomada/segundo plano e por gesto manual.
+Entrar em Quests também pede uma atualização silenciosa, inclusive ao voltar de uma
+atividade. Se a conexão ainda não estiver pronta, o pedido aguarda sua recuperação.
+Alternar Ativas/Concluídas não inicia outra busca e não há polling.
+O cache guarda quests recentes, programadas e todas as abertas sem prazo, com
 histórico anterior paginado online. Os detalhes de ferramentas, permissões e
 limites técnicos estão em [mcp.md](mcp.md).
 

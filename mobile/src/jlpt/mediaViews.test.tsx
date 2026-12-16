@@ -28,13 +28,7 @@ vi.mock('expo-audio', () => ({
   useAudioPlayerStatus: () => playback.status,
 }));
 vi.mock('../offline/hooks', () => ({
-  useOfflineStatus: () => ({
-    ...status,
-    assertCanEditLibrary: () => {
-      if (!status.online || status.offlineMode || status.switchingMode)
-        throw new Error('offline');
-    },
-  }),
+  useOfflineStatus: () => status,
 }));
 vi.mock('../alphabet/ui', () => ({
   Action: 'Action',
@@ -48,7 +42,7 @@ vi.mock('react-native', () => ({
   Image: 'Image',
 }));
 
-let status: { online: boolean; offlineMode: boolean; switchingMode: boolean };
+let status: { online: boolean; syncing: boolean };
 let tree: ReactTestRenderer;
 const url = 'https://example.test/question.mp3';
 beforeEach(() => {
@@ -58,7 +52,7 @@ beforeEach(() => {
     removeEventListener: vi.fn(),
     hidden: false,
   });
-  status = { online: true, offlineMode: false, switchingMode: false };
+  status = { online: true, syncing: false };
   playback.status.error = null;
   media.getCachedMedia.mockReset().mockResolvedValue(null);
   media.downloadMedia.mockReset();
@@ -68,7 +62,7 @@ afterEach(async () => {
   vi.unstubAllGlobals();
 });
 
-test('switching offline removes an already visible remote image while cache lookup is pending', async () => {
+test('connection loss removes an already visible remote image while cache lookup is pending', async () => {
   await act(async () => {
     tree = create(<CachedImage url={url} />);
   });
@@ -77,7 +71,7 @@ test('switching offline removes an already visible remote image while cache look
       .source.uri,
   ).toBe(url);
   media.getCachedMedia.mockImplementationOnce(() => new Promise(() => {}));
-  status.offlineMode = true;
+  status.online = false;
   await act(async () => {
     tree.update(<CachedImage url={url} />);
   });
@@ -87,7 +81,6 @@ test('switching offline removes an already visible remote image while cache look
 });
 
 test('a cached image remains visible without a connection', async () => {
-  status.offlineMode = true;
   status.online = false;
   media.getCachedMedia.mockResolvedValue({
     uri: 'file:///image.png',
@@ -105,7 +98,7 @@ test('a cached image remains visible without a connection', async () => {
 test.each([ListeningPlayer, WebListeningPlayer])(
   'an offline audio player blocks initial downloads and still guards a stale tap',
   async (Player) => {
-    status.offlineMode = true;
+    status.online = false;
     await act(async () => {
       tree = create(<Player url={url} />);
     });
@@ -119,7 +112,6 @@ test.each([ListeningPlayer, WebListeningPlayer])(
 );
 
 test('cached native audio can play offline but cannot request a replacement', async () => {
-  status.offlineMode = true;
   status.online = false;
   media.getCachedMedia.mockResolvedValue({
     uri: 'file:///audio.mp3',
@@ -141,7 +133,6 @@ test('cached native audio can play offline but cannot request a replacement', as
 });
 
 test('cached browser audio remains enabled offline and blocks download retries', async () => {
-  status.offlineMode = true;
   status.online = false;
   media.getCachedMedia.mockResolvedValue({
     uri: 'blob:cached-audio',
@@ -163,4 +154,69 @@ test('cached browser audio remains enabled offline and blocks download retries',
     retry.props.onPress();
   });
   expect(media.downloadMedia).not.toHaveBeenCalled();
+});
+
+test.each([ListeningPlayer, WebListeningPlayer])(
+  'downloads question audio while synchronization runs and keeps the completed cache usable offline',
+  async (Player) => {
+    status.syncing = true;
+    const cached = { uri: 'file:///automatically-cached.mp3', bytes: 40 };
+    media.downloadMedia.mockImplementation(async (_url, options) => {
+      options.assertCanDownload();
+      media.getCachedMedia.mockResolvedValue(cached);
+      return cached;
+    });
+    await act(async () => {
+      tree = create(<Player url={url} />);
+    });
+    expect(media.downloadMedia).toHaveBeenCalledOnce();
+    expect(media.downloadMedia).toHaveBeenCalledWith(
+      url,
+      expect.objectContaining({ assertCanDownload: expect.any(Function) }),
+    );
+    status.online = false;
+    await act(async () => {
+      tree.update(<Player url={url} />);
+    });
+    expect(media.downloadMedia).toHaveBeenCalledOnce();
+    expect(
+      tree.root.findAllByProps({ label: 'Baixar áudio para ouvir' }),
+    ).toHaveLength(0);
+  },
+);
+
+test.each([ListeningPlayer, WebListeningPlayer])(
+  'automatically prepares an uncached audio question after reconnecting without a sync requirement',
+  async (Player) => {
+    status.online = false;
+    await act(async () => {
+      tree = create(<Player url={url} />);
+    });
+    expect(media.downloadMedia).not.toHaveBeenCalled();
+    media.downloadMedia.mockImplementation(async (_url, options) => {
+      options.assertCanDownload();
+      return { uri: 'file:///reconnected.mp3', bytes: 40 };
+    });
+    status.online = true;
+    status.syncing = true;
+    await act(async () => {
+      tree.update(<Player url={url} />);
+    });
+    expect(media.downloadMedia).toHaveBeenCalledOnce();
+    await act(async () => {
+      tree.update(<Player url={url} disabled />);
+    });
+    expect(media.downloadMedia).toHaveBeenCalledOnce();
+  },
+);
+
+test('a remote image stays available while synchronization runs online', async () => {
+  status.syncing = true;
+  await act(async () => {
+    tree = create(<CachedImage url={url} />);
+  });
+  expect(
+    tree.root.findByProps({ accessibilityLabel: 'Ilustração da questão' }).props
+      .source.uri,
+  ).toBe(url);
 });

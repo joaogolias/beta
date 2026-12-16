@@ -7,6 +7,21 @@ export const jlptLevelValidator = v.union(
   v.literal('N4'),
   v.literal('N5'),
 );
+export const paperLanguageValidator = v.union(v.literal('ja'), v.literal('en'));
+export const paperLevelValidator = v.union(
+  jlptLevelValidator,
+  v.literal('1'),
+  v.literal('1.5'),
+  v.literal('2'),
+  v.literal('2.5'),
+  v.literal('3'),
+  v.literal('3.5'),
+  v.literal('4'),
+  v.literal('4.5'),
+  v.literal('5'),
+  v.literal('5.5'),
+  v.literal('6'),
+);
 export const jlptSkillValidator = v.union(
   v.literal('vocabulary'),
   v.literal('grammar'),
@@ -26,16 +41,20 @@ export const jlptQuestionValidator = v.object({
   imageUrl: v.optional(v.string()),
 });
 export const jlptPaperFields = {
+  language: v.optional(paperLanguageValidator),
   title: v.string(),
-  level: jlptLevelValidator,
+  level: paperLevelValidator,
+  timingMode: v.optional(v.union(v.literal('untimed'), v.literal('jlpt'))),
   description: v.optional(v.string()),
   source: v.optional(v.string()),
   questions: v.array(jlptQuestionValidator),
 };
 export const jlptPaperValidator = v.object(jlptPaperFields);
 export const jlptPatchValidator = v.object({
+  language: v.optional(paperLanguageValidator),
   title: v.optional(v.string()),
-  level: v.optional(jlptLevelValidator),
+  level: v.optional(paperLevelValidator),
+  timingMode: v.optional(v.union(v.literal('untimed'), v.literal('jlpt'))),
   description: v.optional(v.union(v.string(), v.null())),
   source: v.optional(v.union(v.string(), v.null())),
   questions: v.optional(v.array(jlptQuestionValidator)),
@@ -56,7 +75,7 @@ export const jlptAttemptFields = {
   blockIndex: v.number(),
   startedAt: v.number(),
   blockStartedAt: v.number(),
-  blockDeadlineAt: v.number(),
+  blockDeadlineAt: v.optional(v.number()),
   lastActionAt: v.number(),
   completedAt: v.optional(v.number()),
   revision: v.number(),

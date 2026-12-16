@@ -1,6 +1,5 @@
 import { palette } from '../theme';
 import { Component, useRef, useState, type ReactNode } from 'react';
-import { useConvexConnectionState } from '../offline/hooks';
 import {
   ActivityIndicator,
   Pressable,
@@ -10,7 +9,12 @@ import {
   View,
   type TextInputProps,
 } from 'react-native';
-import { errorMessage, jlptLevels, type JlptLevel } from './form';
+import { errorMessage, type JlptLevel } from './form';
+import {
+  getStudyLanguage,
+  type ProficiencyLevel,
+  type StudyLanguage,
+} from '../../../shared/languages';
 import { formatKanjiFaces, kanjiBackSections } from '../../../shared/kanji';
 
 export function KanjiPreview({
@@ -239,24 +243,28 @@ export function Choice({
   );
 }
 
-export function LevelPicker({
+export function LevelPicker<Level extends ProficiencyLevel = JlptLevel>({
   value,
   onChange,
   emptyLabel = 'Todos',
   disabled,
+  language = 'ja',
 }: {
-  value: JlptLevel | '';
-  onChange: (level: JlptLevel | '') => void;
+  value: Level | '';
+  onChange: (level: Level | '') => void;
   emptyLabel?: string;
   disabled?: boolean;
+  language?: StudyLanguage;
 }) {
+  const definition = getStudyLanguage(language);
+  const label = `Nível ${definition.classificationScheme.toUpperCase()}`;
   return (
     <View style={ui.field}>
-      <Text style={ui.label}>Nível JLPT</Text>
+      <Text style={ui.label}>{label}</Text>
       <View
         style={ui.row}
         accessibilityRole="radiogroup"
-        accessibilityLabel="Nível JLPT"
+        accessibilityLabel={label}
       >
         <Choice
           label={emptyLabel}
@@ -264,12 +272,12 @@ export function LevelPicker({
           onPress={() => onChange('')}
           disabled={disabled}
         />
-        {jlptLevels.map((level) => (
+        {definition.levels.map((level) => (
           <Choice
             key={level}
             label={level}
             selected={value === level}
-            onPress={() => onChange(level)}
+            onPress={() => onChange(level as Level)}
             disabled={disabled}
           />
         ))}
@@ -279,18 +287,11 @@ export function LevelPicker({
 }
 
 export function useCommand() {
-  const { isWebSocketConnected } = useConvexConnectionState();
   const inFlight = useRef(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   async function run(action: () => Promise<void>) {
     if (inFlight.current) return;
-    if (!isWebSocketConnected) {
-      setError(
-        'Aguarde a conexão ou ative o modo offline na engrenagem para estudar. Seus dados foram mantidos.',
-      );
-      return;
-    }
     inFlight.current = true;
     setBusy(true);
     setError(null);

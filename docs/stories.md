@@ -1,5 +1,51 @@
 # Monogatari · Histórias
 
+## Leitura contínua e conexão automática
+
+Textos já baixados abrem imediatamente, inclusive ao iniciar uma quest com
+respostas ainda pendentes de envio. Perder a conexão ou recuperá-la não oculta o
+texto nem exige ativar um modo manual: posição, respostas e conclusão continuam
+sendo gravadas no aparelho e seguem para sincronização em segundo plano.
+
+Ao abrir o leitor, uma consulta remota pode conciliar o progresso da mesma
+edição, sem substituir por outra edição o texto que já está sendo lido.
+Publicar uma edição nova durante a leitura não remonta o leitor nem apaga suas
+respostas locais. A edição estudada segue identificada em cada operação do diário.
+
+Histórias exatas de quests abertas são incluídas no download mesmo quando não
+pertencem às 30 leituras recentes do idioma. A preparação preserva o contexto
+próprio da quest, separado da leitura avulsa, dentro dos limites de cache
+documentados abaixo. Se a história selecionada já estiver salva, **Começar**
+usa essa cópia sem esperar pela rede. Quando faltar conteúdo, a busca pontual
+tem limite de oito segundos e permite nova tentativa; sem conexão, a mensagem
+explica qual leitura ainda precisa ser baixada.
+
+## Idiomas · BETA-28
+
+O catálogo segue o idioma escolhido no app. Japonês mantém **物語 · Monogatari**
+e níveis JLPT N5–N1; inglês oferece **Stories**, com faixas TOEFL 1–6 em
+incrementos de 0,5. O nível é uma referência editorial de dificuldade, não uma
+nota estimada do leitor. A escala segue a [referência oficial da ETS](https://www.ets.org/toefl/test-takers/ibt/scores/understand-scores.html).
+Histórias e versões anteriores armazenam `language`; quando ausente, o conteúdo
+é japonês, sem reclassificar os dados existentes.
+
+Os filtros e a paginação incluem o idioma, tanto online quanto no cache. O MCP
+aceita `language: ja | en` em criação, edição e listagem; omitir o filtro da
+listagem retorna todos os idiomas. Níveis incompatíveis com o idioma são
+rejeitados. Leituras japonesas mantêm furigana editorial em kana; o leitor inglês
+usa texto contínuo e não apresenta o controle nem o aviso de furigana.
+
+Quests continuam globais: uma seleção pode abrir textos em qualquer idioma,
+inclusive quando outro está selecionado no app. O leitor usa o idioma da própria
+edição e conserva respostas, posição e resultado no contexto da quest. Editar o
+idioma de um texto não muda uma leitura já iniciada em uma edição anterior.
+
+O download reserva até 30 histórias recentes por idioma, além das até 10 leituras
+em curso e alvos exatos das quests, mantendo o limite global de 2 MB. As consultas
+indexadas tratam os textos japoneses legados e os novos separadamente; muitas
+histórias japonesas não impedem o download de textos ingleses. A retenção local
+continua limitada a 100 histórias, com proteção das leituras abertas ou pendentes.
+
 Implementação de [BETA-26](https://linear.app/babel-crux/issue/BETA-26/feature-8-historias), em 10/10/2026. Entrada **物語 · Monogatari · Histórias** em Benkyou; as seis abas principais continuam disponíveis.
 
 ## Experiência
@@ -88,6 +134,34 @@ nos dois ambientes. Os novos testes incluem seleção mista, leitura exclusiva d
 quest, preservação de versões e progresso, prazo, replay e isolamento entre
 contas. Não foram repetidos o smoke OAuth completo nem a reconexão da etapa
 anterior; não houve novo APK nesta extensão.
+
+## Furigana e traduções completas — 12/10/2026
+
+A história diária deve fornecer leitura contextual em kana para todos os
+segmentos com kanji, independentemente do nível JLPT, e tradução integral em
+português em cada parágrafo de todos os capítulos. O toggle do leitor continua
+controlando a exibição de furigana. O agendamento relê o conteúdo salvo pelo MCP
+e verifica todos os parágrafos antes de vincular a história à quest.
+
+As três histórias existentes na conta de João Golias em PROD foram revisadas no
+mesmo ID: 29 parágrafos com tradução e 461 segmentos com leitura. As traduções já
+estavam completas e foram preservadas; texto japonês, perguntas, alternativas,
+gabaritos e vínculos permanecem iguais. Backups, payloads e verificações estão em
+`.tools/stories-furigana-2026-10-12/`.
+
+Leituras iniciadas mantêm sua versão e suas respostas. Quando título, nível,
+perguntas, IDs dos parágrafos e texto japonês são idênticos entre versões, as
+consultas e o cache recebem os furiganas e traduções da edição atual. Uma mudança
+no texto ou questionário continua preservando integralmente a edição estudada.
+As versões originais não são regravadas, preservando também a idempotência de
+criação. Testes cobrem leitura em andamento, conclusão, replay offline e uma
+alteração posterior do texto.
+
+Decisão adotada sem interromper o usuário: “sem horário para acabar/prazo de
+entrega” foi aplicado tanto ao cronômetro do simulado quanto à expiração da quest
+semanal. Novas rodadas usam `timingMode: "untimed"` e omitem `dueAt`; provas e
+quests anteriores mantêm suas configurações. A frequência dos agendamentos não
+muda.
 
 ## Dúvidas guardadas para você responder quando voltar
 

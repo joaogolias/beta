@@ -16,7 +16,7 @@ export function useQuestTime(quests: QuestSnapshot[]) {
       now + 60_000,
       ...quests
         .flatMap((quest) => [quest.startsAt, quest.dueAt])
-        .filter((time) => time > now),
+        .filter((time): time is number => time !== undefined && time > now),
     );
     const timer = setTimeout(
       () => setNow(Date.now()),

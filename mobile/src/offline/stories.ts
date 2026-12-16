@@ -6,6 +6,7 @@ import {
 import type { OfflineCommand } from '../../../backend/convex/offlineValidators';
 import type { Data } from './model';
 import { creditLocalQuests } from './quests';
+import { getContentLanguage } from '../../../shared/languages';
 
 type StoryCommand = Extract<OfflineCommand, { type: `story.${string}` }>;
 export function isStoryCommand(
@@ -40,7 +41,7 @@ export function applyStoryLocal(
         (!replay || command.occurredAt >= quest.cancelledAt)) ||
         (quest.completedAt !== undefined && !replay) ||
         command.occurredAt < Math.max(quest.createdAt, quest.startsAt) ||
-        command.occurredAt >= quest.dueAt)
+        (quest.dueAt !== undefined && command.occurredAt >= quest.dueAt))
     )
       throw new Error(
         'Esta quest não está disponível para iniciar uma leitura.',
@@ -220,10 +221,23 @@ export function mergeStoryCache(
       (progress.get(storyReadingKey(a.id, a.questId))?.updatedAt ??
         a.createdAt),
   );
-  const retained = ordered.filter(
-    (s, index) =>
-      index < 100 || pendingIds.has(storyReadingKey(s.id, s.questId)),
-  );
+  // Retain a useful catalogue in each language even when older downloaded
+  // English stories would fall behind an already full Japanese cache.
+  const retainedKeys = new Set<string>();
+  for (const language of ['ja', 'en'] as const) {
+    for (const story of ordered
+      .filter((s) => !s.questId && getContentLanguage(s) === language)
+      .slice(0, 30))
+      retainedKeys.add(storyReadingKey(story.id, story.questId));
+  }
+  for (const story of ordered) {
+    if (retainedKeys.size >= 100) break;
+    retainedKeys.add(storyReadingKey(story.id, story.questId));
+  }
+  const retained = ordered.filter((story) => {
+    const key = storyReadingKey(story.id, story.questId);
+    return retainedKeys.has(key) || pendingIds.has(key);
+  });
   const ids = new Set(retained.map((s) => storyReadingKey(s.id, s.questId)));
   downloaded.stories = retained;
   downloaded.storyProgress = [...progress.values()].filter(

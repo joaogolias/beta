@@ -79,6 +79,217 @@ async function setup() {
 }
 
 describe('personal stories', () => {
+  test('separates English and Japanese catalogues, keeps legacy Japanese stories and downloads both languages', async () => {
+    const { learner, backend, id, clock } = await setup();
+    await backend.run(async (ctx) => {
+      await ctx.db.patch('stories', id, { language: undefined });
+    });
+    clock.now++;
+    const english = await learner.mutation(api.stories.create, {
+      clientKey: 'story-english-one',
+      story: content({
+        language: 'en',
+        level: '3.5',
+        title: 'A morning in the mountains',
+        paragraphs: [
+          {
+            id: 'p1',
+            segments: [{ text: 'We walked up the mountain.' }],
+            translation: 'Subimos a montanha a pé.',
+          },
+        ],
+      }),
+    });
+    const japanesePage = await learner.query(api.stories.list, {
+      language: 'ja',
+      paginationOpts: { numItems: 30, cursor: null },
+    });
+    const englishPage = await learner.query(api.stories.list, {
+      language: 'en',
+      paginationOpts: { numItems: 30, cursor: null },
+    });
+    expect(japanesePage.page.map((story) => story.id)).toEqual([id]);
+    expect(japanesePage.page[0].language).toBe('ja');
+    expect(englishPage.page.map((story) => story.id)).toEqual([english.id]);
+    expect(englishPage.page[0]).toMatchObject({ language: 'en', level: '3.5' });
+    const all = await learner.query(api.stories.list, {
+      paginationOpts: { numItems: 30, cursor: null },
+    });
+    expect(all.page).toHaveLength(2);
+    const snapshot = await learner.query(api.stories.offlineSnapshot, {});
+    expect(snapshot.stories.map((story) => story.language).sort()).toEqual([
+      'en',
+      'ja',
+    ]);
+  });
+
+  test('validates proficiency levels in the story language and preserves language in pinned editions', async () => {
+    const { learner, id, clock } = await setup();
+    await expect(
+      learner.mutation(api.stories.create, {
+        clientKey: 'story-invalid-english',
+        story: content({ language: 'en', level: 'N4' }),
+      }),
+    ).rejects.toThrow('TOEFL');
+    await expect(
+      learner.mutation(api.stories.create, {
+        clientKey: 'story-invalid-japanese',
+        story: content({ language: 'ja', level: '3' }),
+      }),
+    ).rejects.toThrow('JLPT');
+    await learner.mutation(api.stories.saveParagraph, {
+      id,
+      paragraphIndex: 0,
+    });
+    clock.now++;
+    const current = await learner.mutation(api.stories.update, {
+      id,
+      expectedContentVersion: 1,
+      story: content({
+        language: 'en',
+        level: '4',
+        title: 'A new English edition',
+        paragraphs: [
+          {
+            id: 'p1',
+            segments: [{ text: 'A new English edition.' }],
+            translation: 'Uma edição em inglês.',
+          },
+        ],
+      }),
+    });
+    expect(current.language).toBe('en');
+    const reading = await learner.query(api.stories.get, { id });
+    expect(reading?.story).toMatchObject({
+      language: 'ja',
+      level: 'N4',
+      contentVersion: 1,
+    });
+    expect(reading?.story.paragraphs).toEqual(content().paragraphs);
+  });
+
+  test('a full Japanese catalogue cannot evict recent English content from the offline download', async () => {
+    const { learner, clock } = await setup();
+    const english = await learner.mutation(api.stories.create, {
+      clientKey: 'older-english-story',
+      story: content({
+        language: 'en',
+        level: '2',
+        title: 'An English chapter',
+      }),
+    });
+    for (let index = 0; index < 31; index++) {
+      clock.now++;
+      await learner.mutation(api.stories.create, {
+        clientKey: `recent-japanese-story-${index}`,
+        story: content({ title: `日本語 ${index}` }),
+      });
+    }
+    const snapshot = await learner.query(api.stories.offlineSnapshot, {});
+    expect(
+      snapshot.stories.find((story) => story.id === english.id),
+    ).toMatchObject({ language: 'en', level: '2' });
+    expect(
+      snapshot.stories.filter((story) => story.language === 'ja'),
+    ).toHaveLength(STORY_LIMITS.snapshot);
+    expect(snapshot.hasMore).toBe(true);
+  });
+
+  test('refreshes reading aids in pinned and completed readings without changing answers or original creation payload', async () => {
+    const { learner, id, clock } = await setup();
+    const before = await learner.mutation(api.stories.answer, {
+      id,
+      questionId: 'q1',
+      optionId: 'a',
+      contentVersion: 1,
+    });
+    const edited = content();
+    edited.paragraphs[0].segments = [
+      { text: '山', reading: 'やま' },
+      { text: 'へ' },
+      { text: '行', reading: 'い' },
+      { text: 'きました。' },
+    ];
+    edited.paragraphs[1].segments = [
+      { text: '朝', reading: 'あさ' },
+      { text: 'は' },
+      { text: '静', reading: 'しず' },
+      { text: 'かでした。' },
+    ];
+    edited.paragraphs[1].translation = 'De manhã, estava tranquilo.';
+    clock.now++;
+    await learner.mutation(api.stories.update, {
+      id,
+      expectedContentVersion: 1,
+      story: edited,
+    });
+    const reading = await learner.query(api.stories.get, { id });
+    expect(reading?.story.contentVersion).toBe(1);
+    expect(reading?.story.paragraphs).toEqual(edited.paragraphs);
+    expect(reading?.progress).toEqual(before);
+    expect(
+      (
+        await learner.mutation(api.stories.create, {
+          clientKey: 'story-original',
+          story: content(),
+        })
+      ).id,
+    ).toBe(id);
+    await learner.mutation(api.stories.answer, {
+      id,
+      questionId: 'q2',
+      optionId: 'b',
+      contentVersion: 1,
+    });
+    const finished = await learner.mutation(api.stories.complete, {
+      id,
+      contentVersion: 1,
+    });
+    const snapshot = await learner.query(api.stories.offlineSnapshot, {});
+    expect(snapshot.stories[0].paragraphs).toEqual(edited.paragraphs);
+    expect(snapshot.stories[0].contentVersion).toBe(1);
+    expect(snapshot.storyProgress[0]).toEqual(finished);
+    expect(storyScore(snapshot.stories[0], finished).percentage).toBe(100);
+    const changedText = structuredClone(edited);
+    changedText.paragraphs[0].segments = [{ text: '海へ行きました。' }];
+    await learner.mutation(api.stories.update, {
+      id,
+      expectedContentVersion: 2,
+      story: changedText,
+    });
+    expect(
+      (await learner.query(api.stories.get, { id }))?.story.paragraphs,
+    ).toEqual(content().paragraphs);
+  });
+
+  test('downloads unstarted quest readings outside the recent catalogue even when the quest is older than the recent window', async () => {
+    const { learner, id, clock } = await setup();
+    const quest = await learner.mutation(api.quests.create, {
+      clientKey: 'story-without-deadline',
+      title: 'Leitura sem prazo',
+      startsAt: START,
+      timeZone: 'UTC',
+      storyIds: [id],
+    });
+    clock.now += 40 * 86_400_000;
+    for (let index = 0; index < 31; index++) {
+      clock.now++;
+      await learner.mutation(api.stories.create, {
+        clientKey: 'outside-recent-' + index,
+        story: content({ title: 'Recent story ' + index }),
+      });
+    }
+    const snapshot = await learner.query(api.stories.offlineSnapshot, {});
+    expect(
+      snapshot.stories.some((story) => story.id === id && !story.questId),
+    ).toBe(false);
+    expect(
+      snapshot.stories.some(
+        (story) => story.id === id && story.questId === quest.id,
+      ),
+    ).toBe(true);
+  });
+
   test('accepts a queued quest reading after remote archival while refusing a new online opening', async () => {
     const { learner, id, clock } = await setup();
     const quest = await learner.mutation(api.quests.create, {
@@ -1036,7 +1247,9 @@ describe('personal stories', () => {
       },
     });
     expect(result.story?.contentVersion).toBe(1);
-    expect(result.story?.paragraphs[1].translation).toBeUndefined();
+    expect(result.story?.paragraphs[1].translation).toBe(
+      content().paragraphs[1].translation,
+    );
     expect(result.storyProgress?.contentVersion).toBe(1);
   });
 

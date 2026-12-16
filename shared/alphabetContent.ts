@@ -8,6 +8,12 @@ import type {
 } from '../backend/convex/alphabetValidators';
 import { formatKanjiFaces } from './kanji';
 import { derivedCardSortKey } from './libraryOrder';
+import {
+  matchesContentLevel,
+  normalizeClassifications,
+  normalizeContentLevel,
+  normalizeLanguageTag,
+} from './contentLanguages';
 
 export type AlphabetContent = Infer<typeof alphabetContentValidator>;
 export type AlphabetCreateInput = Infer<typeof alphabetCreateValidator>;
@@ -64,14 +70,7 @@ function list(values: string[], field: string, required = false, max = 32) {
 }
 
 function languageTag(value: string) {
-  const result = value.trim().toLowerCase();
-  if (!/^[a-z]{2,8}(?:-[a-z0-9]{1,8})*$/.test(result) || result.length > 64) {
-    fail(
-      'VALIDATION',
-      'Idioma inválido. Use uma etiqueta como ja, pt-BR ou ko.',
-    );
-  }
-  return result;
+  return normalizeLanguageTag(value);
 }
 
 function writingSystemCode(value: string) {
@@ -93,6 +92,11 @@ export function normalizeContent(input: AlphabetCreateInput): AlphabetContent {
     scheme: text(scheme, 'Classificação', 32).toLowerCase(),
     level: text(level, 'Nível', 32).toUpperCase(),
   }));
+  normalizeClassifications(
+    classifications,
+    language,
+    language.split('-')[0] === 'en',
+  );
   if (
     new Set(classifications.map(({ scheme, level }) => `${scheme}:${level}`))
       .size !== classifications.length
@@ -205,9 +209,7 @@ export function normalizeFilters(filters: AlphabetFilters): AlphabetFilters {
   if (filters.writingSystem)
     result.writingSystem = writingSystemCode(filters.writingSystem);
   if (filters.level) {
-    result.level = filters.level.trim().toUpperCase();
-    if (!/^N[1-5]$/.test(result.level))
-      fail('VALIDATION', 'Nível JLPT deve ser N1 a N5.');
+    result.level = normalizeContentLevel(filters.level, result.language);
   }
   return result;
 }
@@ -225,13 +227,7 @@ export function matchesFilters(
     return false;
   if (filters.writingSystem && card.writingSystem !== filters.writingSystem)
     return false;
-  if (
-    filters.level &&
-    !card.classifications.some(
-      ({ scheme, level }) => scheme === 'jlpt' && level === filters.level,
-    )
-  )
-    return false;
+  if (!matchesContentLevel(card, filters)) return false;
   const readings =
     card.details.kind === 'kanji'
       ? [...card.details.kunYomi, ...card.details.onYomi]

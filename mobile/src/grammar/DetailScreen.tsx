@@ -1,3 +1,7 @@
+import {
+  getContentLanguage,
+  getStudyLanguage,
+} from '../../../shared/languages';
 import { useMutation, useQuery } from '../offline/hooks';
 import { Text, View } from 'react-native';
 import { api } from '../../../backend/convex/_generated/api';
@@ -24,13 +28,20 @@ export function GrammarDetailScreen({
       <Notice error>Este card não está disponível na sua biblioteca.</Notice>
     );
   return (
-    <Panel title={card.title} detail="文法 · Bunpou">
+    <Panel
+      title={card.title}
+      detail={getContentLanguage(card) === 'ja' ? '文法 · Bunpou' : 'Grammar'}
+    >
       <Text style={ui.note}>
         {card.classifications
-          .filter((item) => item.scheme === 'jlpt')
+          .filter(
+            (item) =>
+              item.scheme ===
+              getStudyLanguage(getContentLanguage(card)).classificationScheme,
+          )
           .map((item) => item.level)
           .join(' · ')}{' '}
-        · Japonês · Gramática
+        · {getStudyLanguage(getContentLanguage(card)).name} · Gramática
       </Text>
       {card.archived && (
         <Notice>

@@ -1,10 +1,15 @@
+import {
+  getContentLanguage,
+  getStudyLanguage,
+  type ProficiencyLevel,
+} from '../../../shared/languages';
+import { useStudyLanguage } from '../languages/context';
 import { useState } from 'react';
 import { Text, View } from 'react-native';
 import { api } from '../../../backend/convex/_generated/api';
 import type { Doc, Id } from '../../../backend/convex/_generated/dataModel';
 import { EXAM_LIMITS } from '../../../shared/examContent';
 import { useMutation, useQuery } from '../offline/hooks';
-import { jlptLevels, type JlptLevel } from '../alphabet/form';
 import {
   Action,
   Choice,
@@ -30,7 +35,7 @@ export function ExamEditorScreen({
   onCancel,
 }: {
   cardId?: Id<'examCards'>;
-  initialLevel?: JlptLevel | '';
+  initialLevel?: ProficiencyLevel | '';
   onSaved: (id: Id<'examCards'>) => void;
   onCancel: () => void;
 }) {
@@ -57,10 +62,14 @@ function ExamEditor({
   onCancel,
 }: {
   card?: Doc<'examCards'>;
-  initialLevel?: JlptLevel | '';
+  initialLevel?: ProficiencyLevel | '';
   onSaved: (id: Id<'examCards'>) => void;
   onCancel: () => void;
 }) {
+  const { language } = useStudyLanguage();
+  const definition = getStudyLanguage(
+    card ? getContentLanguage(card) : language,
+  );
   const [initialCard] = useState(card);
   const [draft, setDraft] = useState(() =>
     initialCard
@@ -76,7 +85,11 @@ function ExamEditor({
   return (
     <Panel
       title={card ? 'Editar questão' : 'Nova questão'}
-      detail="試験 · Shiken — um desafio de cada vez."
+      detail={
+        definition.id === 'ja'
+          ? '試験 · Shiken — um desafio de cada vez.'
+          : 'Tests — um desafio de cada vez.'
+      }
     >
       {card && (
         <Text style={ui.note}>
@@ -92,12 +105,14 @@ function ExamEditor({
         onChangeText={(value) => change('title', value)}
       />
       <View style={ui.field}>
-        <Text style={ui.label}>Níveis JLPT</Text>
+        <Text style={ui.label}>
+          Níveis {definition.classificationScheme.toUpperCase()}
+        </Text>
         <Text style={ui.note}>
           Selecione pelo menos um nível para esta questão.
         </Text>
         <View style={ui.row}>
-          {jlptLevels.map((level) => (
+          {definition.levels.map((level) => (
             <Choice
               key={level}
               multiple
@@ -232,7 +247,9 @@ function ExamEditor({
                   id: initialCard._id,
                   patch: patchFromDraft(draft, initialCard),
                 })
-              : await create({ card: contentFromDraft(draft) });
+              : await create({
+                  card: contentFromDraft(draft, undefined, language),
+                });
             onSaved(saved._id);
           });
         }}

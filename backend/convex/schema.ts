@@ -34,6 +34,12 @@ export default defineSchema({
     updatedAt: v.number(),
   })
     .index('by_ownerId_and_clientKey', ['ownerId', 'clientKey'])
+    .index('by_ownerId_and_archived_and_language_and_createdAt', [
+      'ownerId',
+      'archived',
+      'language',
+      'createdAt',
+    ])
     .index('by_ownerId_and_archived_and_createdAt', [
       'ownerId',
       'archived',
@@ -98,6 +104,12 @@ export default defineSchema({
   })
     .index('by_ownerId_and_clientKey', ['ownerId', 'clientKey'])
     .index('by_ownerId_and_dueAt', ['ownerId', 'dueAt'])
+    .index('by_ownerId_and_status_and_dueAt', ['ownerId', 'status', 'dueAt'])
+    .index('by_ownerId_and_dueAt_and_updatedAt', [
+      'ownerId',
+      'dueAt',
+      'updatedAt',
+    ])
     .index('by_ownerId_and_completedAt', ['ownerId', 'completedAt'])
     .index('by_ownerId_and_createdAt', ['ownerId', 'createdAt'])
     .index('by_ownerId_and_status_and_createdAt', [
@@ -131,6 +143,10 @@ export default defineSchema({
     name: v.optional(v.string()),
     email: v.optional(v.string()),
     imageUrl: v.optional(v.string()),
+    enabledLanguages: v.optional(
+      v.array(v.union(v.literal('ja'), v.literal('en'))),
+    ),
+    activeLanguage: v.optional(v.union(v.literal('ja'), v.literal('en'))),
   }).index('by_tokenIdentifier', ['tokenIdentifier']),
   alphabetCards: defineTable({
     ...alphabetContentFields,
@@ -152,6 +168,11 @@ export default defineSchema({
       'ownerId',
       'writingSystem',
       'symbol',
+      'language',
+    ])
+    .index('by_ownerId_and_archived_and_language', [
+      'ownerId',
+      'archived',
       'language',
     ])
     .index('by_ownerId_and_archived_and_sortKey', [
@@ -188,6 +209,11 @@ export default defineSchema({
       'expressionKey',
       'readingKey',
     ])
+    .index('by_ownerId_and_archived_and_language', [
+      'ownerId',
+      'archived',
+      'language',
+    ])
     .index('by_ownerId_and_archived_and_sortKey', [
       'ownerId',
       'archived',
@@ -214,6 +240,11 @@ export default defineSchema({
     createdAt: v.number(),
     updatedAt: v.number(),
   })
+    .index('by_ownerId_and_archived_and_language', [
+      'ownerId',
+      'archived',
+      'language',
+    ])
     .index('by_ownerId_and_archived_and_sortKey', [
       'ownerId',
       'archived',
@@ -240,6 +271,11 @@ export default defineSchema({
     createdAt: v.number(),
     updatedAt: v.number(),
   })
+    .index('by_ownerId_and_archived_and_language', [
+      'ownerId',
+      'archived',
+      'language',
+    ])
     .index('by_ownerId_and_archived_and_sortKey', [
       'ownerId',
       'archived',

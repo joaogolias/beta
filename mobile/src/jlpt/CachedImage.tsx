@@ -14,8 +14,7 @@ export function CachedImage({
   style?: StyleProp<ImageStyle>;
   accessibilityLabel?: string;
 }) {
-  const { online, offlineMode, switchingMode } = useOfflineStatus();
-  const canFetch = online && !offlineMode && !switchingMode;
+  const { online: canFetch } = useOfflineStatus();
   const [source, setSource] = useState<{
     url: string;
     uri: string;

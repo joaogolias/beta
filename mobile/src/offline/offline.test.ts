@@ -211,12 +211,12 @@ describe('dedicated JLPT offline attempts', () => {
     const engine = new OfflineEngine(dependencies);
     await engine.load(profile);
     const paper = (await engine.mutate('jlpt:create', {
-      paper: jlptPaper,
+      paper: { ...jlptPaper, timingMode: 'jlpt' },
     })) as Doc<'jlptPapers'>;
     const attempt = (await engine.mutate('jlpt:start', {
       paperId: paper._id,
     })) as Doc<'jlptAttempts'>;
-    now = attempt.blockDeadlineAt + 1;
+    now = attempt.blockDeadlineAt! + 1;
     const restarted = new OfflineEngine(dependencies);
     await restarted.load();
     const pending = restarted.getSnapshot().status.pending;
@@ -247,6 +247,57 @@ describe('dedicated JLPT offline attempts', () => {
         flagged: false,
       }),
     ).rejects.toThrow(/bloco atual/i);
+  });
+
+  it('keeps a new untimed attempt available across restarts and new blocks, then delivers only on request', async () => {
+    let disk: Saved | null = null;
+    let now = 1_800_000_000_000;
+    let count = 0;
+    const dependencies = {
+      accountKey: 'untimed-owner',
+      storage: {
+        read: async () => disk && clone(disk),
+        write: async (value: Saved) => {
+          disk = clone(value);
+        },
+      },
+      uuid: () => 'untimed' + ++count,
+      now: () => now,
+    };
+    const engine = new OfflineEngine(dependencies);
+    await engine.load(profile);
+    const paper = (await engine.mutate('jlpt:create', {
+      paper: jlptPaper,
+    })) as Doc<'jlptPapers'>;
+    expect(paper.timingMode).toBe('untimed');
+    const attempt = (await engine.mutate('jlpt:start', {
+      paperId: paper._id,
+    })) as Doc<'jlptAttempts'>;
+    expect(attempt.blockDeadlineAt).toBeUndefined();
+    now += 365 * 86_400_000;
+    const restarted = new OfflineEngine(dependencies);
+    await restarted.load();
+    await restarted.mutate('jlpt:answer', {
+      attemptId: attempt._id,
+      expectedRevision: 0,
+      questionId: 'vocab',
+      choice: 0,
+      flagged: false,
+    });
+    await restarted.mutate('jlpt:advance', {
+      attemptId: attempt._id,
+      expectedRevision: 1,
+    });
+    const next = restarted.getSnapshot().data!.jlptAttempts![0];
+    expect(next).toMatchObject({ status: 'active', blockIndex: 1 });
+    expect(next.blockDeadlineAt).toBeUndefined();
+    await restarted.mutate('jlpt:finish', {
+      attemptId: attempt._id,
+      expectedRevision: 2,
+    });
+    expect(restarted.getSnapshot().data!.jlptAttempts![0].status).toBe(
+      'completed',
+    );
   });
 });
 
@@ -317,25 +368,16 @@ const water: Doc<'alphabetCards'> = {
 const sessionId = 'local:session0001';
 const presentationId = 'local:presentation0001';
 
-describe('explicit study-only offline mode', () => {
-  async function prepare(options: {
-    online: boolean;
-    offlineMode: boolean;
-    switchingMode?: boolean;
-  }) {
+describe('cached study and connected library edits', () => {
+  async function prepare(options: { online: boolean }) {
     const storage = new MemoryPersistence();
     const engine = createEngine(storage);
     await engine.load();
     const refresh = vi.fn(async () => undefined);
     const flushPending = vi.fn(async () => undefined);
     const retry = vi.fn();
-    const currentMode = { switchingMode: false, ...options };
     const assertCanEditLibrary = vi.fn(() => {
-      if (
-        currentMode.switchingMode ||
-        currentMode.offlineMode ||
-        !currentMode.online
-      )
+      if (!options.online)
         throw new Error('Volte ao modo online para alterar sua biblioteca.');
     });
     hookTransport.context = {
@@ -343,33 +385,25 @@ describe('explicit study-only offline mode', () => {
       refresh,
       flushPending,
       retry,
-      ...currentMode,
+      ...options,
       assertCanEditLibrary,
     };
     hookTransport.mutation.mockReset();
-    return { engine, refresh, flushPending, retry, currentMode };
+    return { engine, refresh, flushPending, retry, connection: options };
   }
 
-  it.each([
-    { online: true, offlineMode: true },
-    { online: false, offlineMode: false },
-    { online: false, offlineMode: true },
-  ])(
-    'rejects library writes without adding an offline operation (%j)',
-    async (mode) => {
-      const { engine } = await prepare(mode);
-      await expect(
-        useMutation(api.vocabulary.create)({ card: vocabularyInput }),
-      ).rejects.toThrow(/online|internet/i);
-      expect(engine.getSnapshot().status.pending).toBe(0);
-      expect(hookTransport.mutation).not.toHaveBeenCalled();
-    },
-  );
+  it('rejects disconnected library writes without adding an offline operation', async () => {
+    const { engine } = await prepare({ online: false });
+    await expect(
+      useMutation(api.vocabulary.create)({ card: vocabularyInput }),
+    ).rejects.toThrow(/online|internet/i);
+    expect(engine.getSnapshot().status.pending).toBe(0);
+    expect(hookTransport.mutation).not.toHaveBeenCalled();
+  });
 
   it('upserts the confirmed server document without journaling or refreshing unrelated catalogues', async () => {
     const { engine, refresh, retry } = await prepare({
       online: true,
-      offlineMode: false,
     });
     const card = { ...water, _id: 'remote-vocabulary' };
     hookTransport.mutation.mockResolvedValue(card);
@@ -388,7 +422,6 @@ describe('explicit study-only offline mode', () => {
   it('keeps a confirmed online edit usable without requesting another library download', async () => {
     const { engine, refresh } = await prepare({
       online: true,
-      offlineMode: false,
     });
     const card = {
       ...water,
@@ -412,22 +445,9 @@ describe('explicit study-only offline mode', () => {
     expect(refresh).not.toHaveBeenCalled();
   });
 
-  it('requires explicit offline consent before accepting a disconnected study answer', async () => {
-    const { engine } = await prepare({ online: false, offlineMode: false });
-    await expect(
-      useMutation(api.study.start)({
-        mode: 'direct',
-        order: 'sorted',
-        limit: 1,
-      }),
-    ).rejects.toThrow(/offline/i);
-    expect(engine.getSnapshot().status.pending).toBe(0);
-  });
-
-  it('keeps study responses durable and local in explicit offline mode', async () => {
+  it('starts cached study without a network connection or a mode switch', async () => {
     const { engine, refresh, retry } = await prepare({
       online: false,
-      offlineMode: true,
     });
     await useMutation(api.study.start)({
       mode: 'direct',
@@ -443,7 +463,6 @@ describe('explicit study-only offline mode', () => {
   it('preserves legacy library edits and blocks newer remote writes until their queue is sent', async () => {
     const { engine, refresh, flushPending } = await prepare({
       online: true,
-      offlineMode: false,
     });
     await engine.mutate('alphabet:update', {
       id: water._id,
@@ -464,7 +483,6 @@ describe('explicit study-only offline mode', () => {
   it('flushes a pending study before a confirmed library save without downloading catalogues', async () => {
     const { engine, refresh, flushPending } = await prepare({
       online: true,
-      offlineMode: false,
     });
     await engine.mutate('study:start', {
       mode: 'direct',
@@ -495,54 +513,48 @@ describe('explicit study-only offline mode', () => {
     });
   });
 
-  it.each(['offline', 'disconnected', 'switching'] as const)(
-    'rechecks the current mode after draining older edits before sending a library mutation (%s)',
-    async (change) => {
-      const { engine, flushPending, currentMode } = await prepare({
-        online: true,
-        offlineMode: false,
-      });
-      await engine.mutate('alphabet:update', {
-        id: water._id,
-        patch: { meanings: ['mudança antiga'] },
-      });
-      const drained = deferred<void>();
-      const resume = deferred<void>();
-      const remote = server();
-      flushPending.mockImplementationOnce(async () => {
-        await engine.synchronizePending(remote.send, () => true);
-        drained.resolve();
-        await resume.promise;
-      });
-      hookTransport.mutation.mockResolvedValue(water);
-      const mutation = useMutation(api.alphabet.update)({
-        id: water._id,
-        patch: { meanings: ['mudança nova'] },
-      });
-      const result = mutation.then(
-        (value) => ({ value }),
-        (error: unknown) => ({ error }),
-      );
-      await drained.promise;
-      if (change === 'offline') currentMode.offlineMode = true;
-      if (change === 'disconnected') currentMode.online = false;
-      if (change === 'switching') currentMode.switchingMode = true;
-      resume.resolve();
-      expect(await result).toEqual({
-        error: expect.objectContaining({
-          message: expect.stringMatching(/online/),
-        }),
-      });
-      expect(hookTransport.mutation).not.toHaveBeenCalled();
-      expect(engine.getSnapshot().status.pending).toBe(0);
-      expect(engine.getSnapshot().data!.cards[0]).toMatchObject({
-        meanings: ['mudança antiga'],
-      });
-    },
-  );
+  it('rechecks connectivity after draining older edits before sending a library mutation', async () => {
+    const { engine, flushPending, connection } = await prepare({
+      online: true,
+    });
+    await engine.mutate('alphabet:update', {
+      id: water._id,
+      patch: { meanings: ['mudança antiga'] },
+    });
+    const drained = deferred<void>();
+    const resume = deferred<void>();
+    const remote = server();
+    flushPending.mockImplementationOnce(async () => {
+      await engine.synchronizePending(remote.send, () => true);
+      drained.resolve();
+      await resume.promise;
+    });
+    hookTransport.mutation.mockResolvedValue(water);
+    const mutation = useMutation(api.alphabet.update)({
+      id: water._id,
+      patch: { meanings: ['mudança nova'] },
+    });
+    const result = mutation.then(
+      (value) => ({ value }),
+      (error: unknown) => ({ error }),
+    );
+    await drained.promise;
+    connection.online = false;
+    resume.resolve();
+    expect(await result).toEqual({
+      error: expect.objectContaining({
+        message: expect.stringMatching(/online/),
+      }),
+    });
+    expect(hookTransport.mutation).not.toHaveBeenCalled();
+    expect(engine.getSnapshot().status.pending).toBe(0);
+    expect(engine.getSnapshot().data!.cards[0]).toMatchObject({
+      meanings: ['mudança antiga'],
+    });
+  });
 
   it('allows downloaded Shiken attempts offline while rejecting changes to the paper', async () => {
-    const { engine } = await prepare({ online: false, offlineMode: true });
+    const { engine } = await prepare({ online: false });
     const paper = (await engine.mutate('jlpt:create', {
       paper: jlptPaper,
     })) as Doc<'jlptPapers'>;
@@ -1256,6 +1268,14 @@ describe('offline durable queue and synchronization', () => {
         order: 'sorted',
         limit: 1,
       });
+      await engine.synchronizePending(
+        async () => {
+          throw {
+            data: { code: 'CONFLICT', message: 'Outra sessão está ativa.' },
+          };
+        },
+        () => true,
+      );
       const before = clone(storage.stored);
       const download = deferred<Data>();
       let connected = true;
@@ -2307,4 +2327,305 @@ describe('offline durable queue and synchronization', () => {
       archived: true,
     });
   });
+});
+
+describe('isolated synchronization conflicts', () => {
+  function prepare() {
+    const initial = saved();
+    initial.base.quests = ['blocked-quest', 'independent-quest'].map((id) => ({
+      id,
+      title: id,
+      startsAt: 1,
+      createdAt: 1,
+      updatedAt: 1,
+      timeZone: 'America/Sao_Paulo',
+      cardIds: [water._id],
+      paperIds: [],
+      completedCardIds: [],
+      completedPaperIds: [],
+    }));
+    const storage = new MemoryPersistence(initial);
+    const engine = createEngine(storage);
+    const remote = server(initial.base);
+    const send = vi.fn(
+      async (operationId: string, command: OfflineCommand): Promise<Reply> => {
+        if (
+          command.type === 'study.start' &&
+          command.questId === 'blocked-quest'
+        )
+          throw {
+            data: {
+              code: 'CONFLICT',
+              message: 'Uma sessão desta quest mudou em outro aparelho.',
+            },
+          };
+        return remote.send(operationId, command);
+      },
+    );
+    return { storage, engine, remote, send };
+  }
+  async function answerCurrent(engine: OfflineEngine, id: string) {
+    const data = engine.getSnapshot().data!;
+    const session = data.sessions.find((s) => s._id === id)!;
+    const presentation = data.presentations.find(
+      (p) => p.sessionId === id && p.position === session.position,
+    )!;
+    const args = {
+      sessionId: id,
+      presentationId: presentation._id,
+      expectedRevision: session.revision ?? 0,
+    };
+    await engine.mutate('study:reveal', args);
+    await engine.mutate('study:rate', { ...args, rating: 'correct' });
+  }
+  async function block(h: ReturnType<typeof prepare>, answer = true) {
+    await h.engine.load();
+    const run = (await h.engine.mutate('quests:start', {
+      id: 'blocked-quest',
+    })) as { sessionId: string };
+    if (answer) await answerCurrent(h.engine, run.sessionId);
+    await h.engine.synchronizePending(h.send, () => true);
+    return run.sessionId;
+  }
+
+  it('keeps a rejected quest durable across restart while another quest starts, answers and retries a lost ACK', async () => {
+    const h = prepare();
+    await block(h);
+    expect(h.engine.getSnapshot().status.conflict).toMatchObject({
+      pending: 3,
+    });
+    const run = (await h.engine.mutate('quests:start', {
+      id: 'independent-quest',
+    })) as { sessionId: string };
+    await answerCurrent(h.engine, run.sessionId);
+    let lost = false;
+    await h.engine.synchronizePending(
+      async (id, command) => {
+        const reply = await h.send(id, command);
+        if (command.type === 'study.rate' && !lost) {
+          lost = true;
+          throw new Error('ACK lost');
+        }
+        return reply;
+      },
+      () => true,
+    );
+    const pendingAnswer = clone(h.storage.stored!.queue.at(-1)!);
+    const restarted = createEngine(h.storage);
+    await restarted.load();
+    expect(restarted.getSnapshot().status.conflict).toMatchObject({
+      pending: 3,
+    });
+    await restarted.synchronizePending(h.send, () => true);
+    expect(h.remote.requests.at(-1)).toEqual({
+      id: pendingAnswer.id,
+      command: pendingAnswer.sent,
+    });
+    expect(restarted.getSnapshot().status.pending).toBe(3);
+    expect(restarted.hasPendingWork()).toBe(false);
+    expect(
+      h.send.mock.calls.filter(
+        ([, c]) => c.type === 'study.start' && c.questId === 'blocked-quest',
+      ),
+    ).toHaveLength(1);
+    expect(h.remote.data.attempts).toHaveLength(1);
+    expect(restarted.getSnapshot().data!.stats[0].attempts).toBe(2);
+  });
+
+  it('refreshes unrelated quests without replacing the baseline or frozen answers of a blocked context', async () => {
+    const h = prepare();
+    const blockedId = await block(h);
+    const pending = clone(h.storage.stored!.queue);
+    const cloud = clone(h.remote.data);
+    cloud.sessions.push({
+      ...h.engine.getSnapshot().data!.sessions[0],
+      _id: 'remote-session' as Id<'studySessions'>,
+      status: 'active',
+      answered: 0,
+      position: 0,
+    });
+    cloud.quests!.push({
+      ...cloud.quests![1],
+      id: 'new-quest',
+      title: 'Nova quest',
+    });
+    cloud.cards.push({
+      ...water,
+      _id: 'new-card' as Id<'alphabetCards'>,
+      symbol: '木',
+    });
+    expect(
+      await h.engine.synchronize(
+        h.send,
+        async () => clone(cloud),
+        () => true,
+      ),
+    ).toBe(true);
+    expect(h.storage.stored!.queue).toEqual(pending);
+    expect(
+      h.engine.getSnapshot().data!.quests!.some((q) => q.id === 'new-quest'),
+    ).toBe(true);
+    expect(
+      h.engine.getSnapshot().data!.cards.some((c) => c._id === 'new-card'),
+    ).toBe(true);
+    expect(
+      h.engine.getSnapshot().data!.sessions.find((s) => s._id === blockedId),
+    ).toMatchObject({ answered: 1, status: 'completed' });
+    const restarted = createEngine(h.storage);
+    await restarted.load();
+    expect(restarted.getSnapshot().status.ready).toBe(true);
+    expect(restarted.getSnapshot().data!.stats[0].attempts).toBe(1);
+  });
+
+  it('cloud resolution removes only the confirmed conflict chain and preserves independent answers made during its download', async () => {
+    const h = prepare();
+    await block(h);
+    const download = deferred<Data>();
+    const resolving = h.engine.resolveConflict('cloud', () => download.promise);
+    const run = (await h.engine.mutate('quests:start', {
+      id: 'independent-quest',
+    })) as { sessionId: string };
+    await answerCurrent(h.engine, run.sessionId);
+    const independent = clone(h.storage.stored!.queue.slice(3));
+    download.resolve(clone(h.remote.data));
+    await resolving;
+    expect(h.storage.stored!.queue).toEqual(independent);
+    expect(h.engine.getSnapshot().data!.stats[0].attempts).toBe(1);
+    await h.engine.synchronizePending(h.send, () => true);
+    expect(h.remote.data.attempts).toHaveLength(1);
+    expect(h.engine.getSnapshot().status.pending).toBe(0);
+  });
+
+  it('refuses to discard new dependent answers arriving after cloud resolution was requested', async () => {
+    const h = prepare();
+    const session = await block(h, false);
+    const download = deferred<Data>();
+    const resolving = h.engine.resolveConflict('cloud', () => download.promise);
+    await answerCurrent(h.engine, session);
+    const before = clone(h.storage.stored);
+    download.resolve(clone(h.remote.data));
+    await expect(resolving).rejects.toThrow('novas respostas');
+    expect(h.storage.stored).toEqual(before);
+    const restarted = createEngine(h.storage);
+    await restarted.load();
+    expect(restarted.getSnapshot().data!.stats[0].attempts).toBe(1);
+  });
+
+  it('does not attribute a failed catalogue validation to a newly queued study', async () => {
+    const h = prepare();
+    await h.engine.load();
+    const download = deferred<Data>();
+    const began = deferred<void>();
+    const syncing = h.engine.synchronize(
+      h.send,
+      () => {
+        began.resolve();
+        return download.promise;
+      },
+      () => true,
+    );
+    await began.promise;
+    await h.engine.mutate('quests:start', { id: 'independent-quest' });
+    download.reject({
+      data: { code: 'VALIDATION', message: 'A página do catálogo mudou.' },
+    });
+    await syncing;
+    expect(h.engine.getSnapshot().status).toMatchObject({
+      pending: 1,
+      conflict: null,
+      retryable: true,
+    });
+    await h.engine.synchronizePending(h.send, () => true);
+    expect(h.engine.getSnapshot().status.pending).toBe(0);
+  });
+
+  it('does not discard any queue when no confirmed conflict exists', async () => {
+    const h = prepare();
+    await h.engine.load();
+    await h.engine.mutate('quests:start', { id: 'independent-quest' });
+    const before = clone(h.storage.stored);
+    const pull = vi.fn(async () => clone(h.remote.data));
+    await expect(h.engine.resolveConflict('cloud', pull)).rejects.toThrow(
+      'Não há pendência em conflito',
+    );
+    expect(pull).not.toHaveBeenCalled();
+    expect(h.storage.stored).toEqual(before);
+  });
+});
+
+describe('cloud review baseline changes', () => {
+  it.each(['answer', 'content'] as const)(
+    'preserves a concurrent confirmed %s instead of replacing it with an older review download',
+    async (change) => {
+      const initial = saved();
+      initial.base.quests = [
+        {
+          id: 'independent-review-quest',
+          title: 'Outra quest',
+          startsAt: 1,
+          createdAt: 1,
+          updatedAt: 1,
+          timeZone: 'America/Sao_Paulo',
+          cardIds: [water._id],
+          paperIds: [],
+          completedCardIds: [],
+          completedPaperIds: [],
+        },
+      ];
+      const storage = new MemoryPersistence(initial);
+      const engine = createEngine(storage);
+      const remote = server(initial.base);
+      await engine.load();
+      await engine.mutate('study:start', {
+        mode: 'direct',
+        order: 'sorted',
+        limit: 1,
+      });
+      await engine.synchronizePending(
+        async () => {
+          throw {
+            data: { code: 'CONFLICT', message: 'Sessão antiga em conflito.' },
+          };
+        },
+        () => true,
+      );
+      const download = deferred<Data>();
+      const resolving = engine.resolveConflict('cloud', () => download.promise);
+      if (change === 'answer') {
+        const run = (await engine.mutate('quests:start', {
+          id: 'independent-review-quest',
+        })) as { sessionId: string };
+        const presentation = engine
+          .getSnapshot()
+          .data!.presentations.find((p) => p.sessionId === run.sessionId)!;
+        const args = {
+          sessionId: run.sessionId,
+          presentationId: presentation._id,
+          expectedRevision: 0,
+        };
+        await engine.mutate('study:reveal', args);
+        await engine.mutate('study:rate', { ...args, rating: 'correct' });
+        await engine.synchronizePending(remote.send, () => true);
+        expect(engine.getSnapshot().saved!.base.attempts).toHaveLength(1);
+      } else {
+        await engine.acceptRemoteContent({
+          ...water,
+          meanings: ['água confirmada'],
+          contentVersion: 2,
+        });
+      }
+      const before = clone(storage.stored);
+      download.resolve(clone(initial.base));
+      await expect(resolving).rejects.toThrow('atualizados durante a revisão');
+      expect(storage.stored).toEqual(before);
+      const restarted = createEngine(storage);
+      await restarted.load();
+      if (change === 'answer')
+        expect(restarted.getSnapshot().data!.stats[0].attempts).toBe(1);
+      else
+        expect(restarted.getSnapshot().data!.cards[0]).toMatchObject({
+          meanings: ['água confirmada'],
+        });
+    },
+  );
 });

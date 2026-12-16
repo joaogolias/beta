@@ -1,6 +1,6 @@
 import type { Id } from '../../../backend/convex/_generated/dataModel';
 import type { LibraryFilters } from '../alphabet/LibraryScreen';
-import type { JlptLevel } from '../alphabet/form';
+import type { ProficiencyLevel } from '../../../shared/languages';
 import type { CardCategory } from '../vocabulary/CategoryPicker';
 import type { QuestRun } from '../quests/presentation';
 import type { StoryFilters } from '../stories/presentation';
@@ -10,7 +10,7 @@ export type LibraryCategory = 'alphabet' | 'vocabulary' | 'grammar' | 'exam';
 export type StudyTab = LibraryCategory | 'study' | 'progress';
 export type StudyPreferences = {
   category: CardCategory;
-  level: JlptLevel | '';
+  level: ProficiencyLevel | '';
   order: 'sorted' | 'random';
   limit: string;
 };
@@ -28,7 +28,7 @@ export type StudyRoute =
   | { name: 'grammar-editor'; cardId?: Id<'grammarCards'> }
   | { name: 'exam-detail'; cardId: Id<'examCards'> }
   | { name: 'exam-editor'; cardId?: Id<'examCards'> }
-  | { name: 'jlpt-home'; level?: JlptLevel }
+  | { name: 'jlpt-home'; level?: ProficiencyLevel }
   | { name: 'jlpt-paper'; paperId: Id<'jlptPapers'> }
   | { name: 'jlpt-editor'; paperId?: Id<'jlptPapers'> }
   | { name: 'jlpt-attempt'; attemptId: Id<'jlptAttempts'> }

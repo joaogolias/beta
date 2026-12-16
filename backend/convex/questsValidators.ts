@@ -3,10 +3,11 @@ import { v, type Infer } from 'convex/values';
 export const questHeaderFields = {
   title: v.string(),
   startsAt: v.number(),
-  dueAt: v.number(),
+  dueAt: v.optional(v.number()),
   timeZone: v.string(),
 };
 export const questFields = {
+  languages: v.optional(v.array(v.union(v.literal('ja'), v.literal('en')))),
   ...questHeaderFields,
   cardIds: v.array(v.string()),
   paperIds: v.array(v.string()),

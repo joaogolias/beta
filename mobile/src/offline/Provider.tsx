@@ -1,4 +1,4 @@
-import { AppModal } from '../environment/AppEnvironment';
+import { useSyncRetry } from './useSyncRetry';
 import {
   createContext,
   useCallback,
@@ -12,7 +12,6 @@ import {
 } from 'react';
 import { useConvex, useConvexConnectionState } from 'convex/react';
 import { randomUUID } from 'expo-crypto';
-import * as Network from 'expo-network';
 import {
   ActivityIndicator,
   AppState,
@@ -24,19 +23,15 @@ import { api } from '../../../backend/convex/_generated/api';
 import type { Doc, Id } from '../../../backend/convex/_generated/dataModel';
 import { OfflineEngine } from './engine';
 import { clone, type Card, type CachedProfile, type Data } from './model';
-import { offlinePreference, persistence } from './storage';
-import { hasNoInternet, OfflineMode, promptMemoryFor } from './mode';
+import { persistence } from './storage';
 import { palette } from '../theme';
 export type { CachedProfile } from './model';
 
 export type OfflineContextValue = {
   engine: OfflineEngine;
   online: boolean;
-  offlineMode: boolean;
-  switchingMode: boolean;
-  modeError: string | null;
-  setOfflineMode: (enabled: boolean) => Promise<void>;
   assertCanEditLibrary: () => void;
+  requestCatalogRefresh: () => void;
   refresh: () => Promise<void>;
   flushPending: () => Promise<void>;
   retry: () => void;
@@ -48,7 +43,7 @@ type SyncJob = {
   fullRequested: boolean;
   pushingRequested: boolean;
   downloading: boolean;
-  manual: boolean;
+  downloadGeneration: number | null;
   promise: Promise<void>;
 };
 const syncTimeoutMessage =
@@ -60,10 +55,9 @@ function syncDeadline(canConnect: () => boolean) {
     rejectTimeout = reject;
   });
   void cancellation.catch(() => {});
-  const timer = setTimeout(() => {
-    expired = true;
-    rejectTimeout(new Error(syncTimeoutMessage));
-  }, 20_000);
+  // Bound each network request. A slow but progressing multi-page download or
+  // a backlog from a long offline trip gets the time it needs to finish.
+  let timer: ReturnType<typeof setTimeout> | undefined;
   const connected = () => !expired && canConnect();
   return {
     connected,
@@ -74,7 +68,13 @@ function syncDeadline(canConnect: () => boolean) {
         return Promise.reject(
           new Error('Sincronização pausada. Seu estudo continua salvo.'),
         );
-      return Promise.race([start(), cancellation]);
+      timer = setTimeout(() => {
+        expired = true;
+        rejectTimeout(new Error(syncTimeoutMessage));
+      }, 20_000);
+      return Promise.race([start(), cancellation]).finally(() =>
+        clearTimeout(timer),
+      );
     },
   };
 }
@@ -118,32 +118,18 @@ export function OfflineProvider({
     onlineRef.current = online;
   }, [online]);
   const profileRef = useRef(profile);
+  const appliedProfile = useRef<string | null>(null);
   useLayoutEffect(() => {
     profileRef.current = profile;
   }, [profile]);
   const activeRef = useRef(true);
   const foregroundRef = useRef(AppState.currentState !== 'background');
-  const lifecycleRefreshPending = useRef(true);
+  const requestedRefresh = useRef(1);
+  const completedRefresh = useRef(0);
   const syncRef = useRef<(request?: SyncRequest) => Promise<void>>(
     async () => {},
   );
   const inFlightSync = useRef<SyncJob | null>(null);
-  const [mode] = useState(
-    // The constructor stores these callbacks without invoking them during render.
-    // eslint-disable-next-line react-hooks/refs
-    () =>
-      new OfflineMode({
-        ...offlinePreference(accountKey),
-        promptMemory: promptMemoryFor(accountKey),
-        canConnect: () => activeRef.current && onlineRef.current,
-        synchronize: () => syncRef.current({ full: true, manual: true }),
-      }),
-  );
-  const modeState = useSyncExternalStore(
-    mode.subscribe,
-    mode.getSnapshot,
-    mode.getSnapshot,
-  );
   async function pull(
     connected = () => activeRef.current && onlineRef.current,
     query: typeof client.query = (reference, ...args) =>
@@ -181,6 +167,10 @@ export function OfflineProvider({
         });
         attempts.push(...page.page);
         if (page.isDone || attempts.length >= 100) break;
+        if (page.continueCursor === cursor)
+          throw new Error(
+            'O download do histórico não avançou. Seus estudos continuam salvos.',
+          );
         cursor = page.continueCursor;
       } while (cursor);
     }
@@ -217,6 +207,10 @@ export function OfflineProvider({
               'O download local suporta até 3.000 cards. Os dados anteriores foram preservados.',
             );
           if (page.isDone) break;
+          if (page.continueCursor === cursor)
+            throw new Error(
+              'O download dos cards não avançou. Sua biblioteca continua salva.',
+            );
           cursor = page.continueCursor;
         } while (cursor);
       }
@@ -276,6 +270,9 @@ export function OfflineProvider({
       !jlptAttempts.some((attempt) => attempt._id === activeAttempt._id)
     )
       jlptAttempts.push(activeAttempt);
+    for (const active of remote.activeJlptAttempts ?? [])
+      if (!jlptAttempts.some((attempt) => attempt._id === active._id))
+        jlptAttempts.push(active);
     assertDownload();
     const stories = await query(api.stories.offlineSnapshot, {
       cachedIds: [
@@ -292,7 +289,7 @@ export function OfflineProvider({
       cards,
       stats: remote.stats,
       attempts,
-      sessions: remote.session ? [remote.session] : [],
+      sessions: remote.sessions ?? (remote.session ? [remote.session] : []),
       presentations: remote.presentations,
       jlptPapers,
       jlptAttempts,
@@ -313,7 +310,9 @@ export function OfflineProvider({
     manual = false,
   }: SyncRequest = {}) => {
     const canStart = () =>
-      activeRef.current && onlineRef.current && mode.canSynchronize(manual);
+      activeRef.current &&
+      onlineRef.current &&
+      engine.getSnapshot().status.ready;
     if (!canStart()) {
       if (manual)
         throw new Error('Conecte-se à internet para sincronizar seus estudos.');
@@ -322,40 +321,51 @@ export function OfflineProvider({
     const pending = engine.getSnapshot().status.pending > 0;
     let job = inFlightSync.current;
     if (job) {
-      // Join the same download. If only the journal is being sent, upgrade it
-      // to one full refresh after its ACKs, without a second concurrent worker.
-      if (full && !job.downloading) job.fullRequested = true;
+      // Share the worker, but do not satisfy a new screen/foreground entry
+      // with a snapshot that started before it. Multiple entries queue one pull.
+      if (
+        full &&
+        (!job.downloading ||
+          (job.downloadGeneration !== null &&
+            requestedRefresh.current > job.downloadGeneration))
+      )
+        job.fullRequested = true;
       if (pending) job.pushingRequested = true;
-      job.manual ||= manual;
     } else {
       if (!full && !pending) return;
       job = {
         fullRequested: full,
         pushingRequested: pending,
         downloading: false,
-        manual,
+        downloadGeneration: null,
         promise: Promise.resolve(),
       };
       const currentJob = job;
-      const canUseNetwork = () =>
-        activeRef.current &&
-        onlineRef.current &&
-        mode.canSynchronize(currentJob.manual);
+      const canUseNetwork = () => activeRef.current && onlineRef.current;
       inFlightSync.current = currentJob;
       currentJob.promise = (async () => {
-        const deadline = syncDeadline(canUseNetwork);
-        const { connected, request } = deadline;
-        const query: typeof client.query = (reference, ...args) =>
-          request(() => client.query(reference, ...args));
+        let budgetGeneration = requestedRefresh.current;
+        let budget = syncDeadline(canUseNetwork);
         try {
           while (
-            connected() &&
+            canUseNetwork() &&
             (currentJob.fullRequested || currentJob.pushingRequested)
           ) {
+            if (requestedRefresh.current > budgetGeneration) {
+              budget.dispose();
+              budgetGeneration = requestedRefresh.current;
+              budget = syncDeadline(canUseNetwork);
+            }
+            const deadline = budget;
+            const attemptGeneration = requestedRefresh.current;
+            const { connected, request } = deadline;
+            const query: typeof client.query = (reference, ...args) =>
+              request(() => client.query(reference, ...args));
             const download = currentJob.fullRequested;
             currentJob.fullRequested = false;
             currentJob.pushingRequested = false;
             currentJob.downloading = download;
+            currentJob.downloadGeneration = null;
             const send: Parameters<OfflineEngine['synchronizePending']>[0] = (
               operationId,
               command,
@@ -366,18 +376,50 @@ export function OfflineProvider({
             const refreshed = download
               ? await engine.synchronize(
                   send,
-                  () => pullRef.current(connected, query),
+                  () => {
+                    // An entry request during journal upload shares the later
+                    // snapshot; an entry after this point needs a newer one.
+                    currentJob.downloadGeneration = requestedRefresh.current;
+                    return pullRef.current(connected, query);
+                  },
                   connected,
                 )
               : await engine.synchronizePending(send, connected);
             currentJob.downloading = false;
             if (deadline.expired()) {
               if (canUseNetwork()) engine.reportSyncError(syncTimeoutMessage);
+            }
+            if (refreshed && currentJob.downloadGeneration !== null) {
+              completedRefresh.current = currentJob.downloadGeneration;
+              if (requestedRefresh.current > completedRefresh.current)
+                currentJob.fullRequested = true;
+            }
+            const status = engine.getSnapshot().status;
+
+            if (deadline.expired() || status.retryable) {
+              // A failure from before a newer entry must not swallow that
+              // entry. Try its generation once, with a fresh bounded deadline.
+              // The same failed generation never retries itself.
+              if (
+                foregroundRef.current &&
+                requestedRefresh.current >
+                  (deadline.expired()
+                    ? budgetGeneration
+                    : (currentJob.downloadGeneration ?? attemptGeneration))
+              ) {
+                currentJob.fullRequested = true;
+                currentJob.pushingRequested = status.pending > 0;
+                continue;
+              }
               break;
             }
-            if (refreshed) lifecycleRefreshPending.current = false;
-            const status = engine.getSnapshot().status;
-            if (status.error || status.conflict) break;
+            if (status.conflict) {
+              if (engine.hasPendingWork()) {
+                currentJob.pushingRequested = true;
+                continue;
+              }
+              break;
+            }
             // A local write invalidates a downloaded study snapshot. Finish
             // this existing full-refresh intent after draining those writes;
             // ordinary answer ACKs never create a new full-refresh intent.
@@ -386,7 +428,7 @@ export function OfflineProvider({
             currentJob.pushingRequested = status.pending > 0;
           }
         } finally {
-          deadline.dispose();
+          budget.dispose();
           if (inFlightSync.current === currentJob) inFlightSync.current = null;
         }
       })();
@@ -415,35 +457,22 @@ export function OfflineProvider({
     () => syncRef.current({ full: true, manual: true }),
     [],
   );
+  const requestCatalogRefresh = useCallback(() => {
+    if (!activeRef.current) return;
+    requestedRefresh.current += 1;
+    if (foregroundRef.current)
+      void syncRef.current({ full: true }).catch(() => {});
+  }, []);
   const flushPending = useCallback(() => syncRef.current({ manual: true }), []);
-  const setOfflineMode = useCallback(
-    (enabled: boolean) => mode.setOfflineMode(enabled),
-    [mode],
-  );
   const assertCanEditLibrary = useCallback(() => {
-    const current = mode.getSnapshot();
-    if (
-      !activeRef.current ||
-      !onlineRef.current ||
-      !current.ready ||
-      current.offlineMode ||
-      current.switchingMode
-    ) {
-      throw new Error(
-        'Conecte-se e saia do modo offline nas configurações para alterar a biblioteca.',
-      );
-    }
-  }, [mode]);
+    if (!activeRef.current || !onlineRef.current)
+      throw new Error('Conecte-se à internet para alterar a biblioteca.');
+  }, []);
   const resolveConflict = useCallback(
     async (choice: 'device' | 'cloud') => {
       if (!activeRef.current || !onlineRef.current)
         throw new Error('Conecte para resolver esta pendência.');
-      const offlineMode = mode.getSnapshot().offlineMode;
-      const connected = () =>
-        activeRef.current &&
-        onlineRef.current &&
-        mode.getSnapshot().offlineMode === offlineMode &&
-        !mode.getSnapshot().switchingMode;
+      const connected = () => activeRef.current && onlineRef.current;
       const deadline = syncDeadline(connected);
       const query: typeof client.query = (reference, ...args) =>
         deadline.request(() => client.query(reference, ...args));
@@ -460,131 +489,86 @@ export function OfflineProvider({
       } finally {
         deadline.dispose();
       }
-      if (mode.getSnapshot().offlineMode) await mode.setOfflineMode(false);
-      else await syncRef.current({ full: true, manual: true });
+      // The decision is already durable. Further uploads (and any unrelated
+      // conflict) must not keep this confirmation dialog open.
+      retry();
     },
-    [client, engine, mode],
+    [client, engine, retry],
   );
   useEffect(() => {
     activeRef.current = true;
     engine.resume();
-    void Promise.all([engine.load(profileRef.current), mode.load()]);
+    void engine.load(profileRef.current);
     return () => {
       activeRef.current = false;
       engine.stop();
     };
-  }, [engine, mode]);
+  }, [engine]);
   useEffect(() => {
-    if (
-      profile &&
-      state.status.ready &&
-      JSON.stringify(profile) !== JSON.stringify(state.data?.profile)
-    )
+    if (!profile || !state.status.ready) return;
+    const serialized = JSON.stringify(profile);
+    // Journaled preferences are projected over the remote base. Reapplying the
+    // same remote prop after every local projection would create a save loop,
+    // and a stale prop must not undo an ACK before the user query catches up.
+    if (appliedProfile.current === serialized) return;
+    appliedProfile.current = serialized;
+    if (serialized !== JSON.stringify(state.saved?.base.profile))
       void engine.updateProfile(clone(profile));
-  }, [profile, engine, state.status.ready, state.data?.profile]);
+  }, [profile, engine, state.status.ready, state.saved?.base.profile]);
   useEffect(() => {
     if (
       online &&
       state.status.ready &&
-      modeState.ready &&
-      !modeState.offlineMode &&
-      !modeState.switchingMode &&
-      foregroundRef.current
+      foregroundRef.current &&
+      requestedRefresh.current > completedRefresh.current
     ) {
-      if (lifecycleRefreshPending.current)
-        void syncRef.current({ full: true }).catch(() => {});
+      void syncRef.current({ full: true }).catch(() => {});
     }
-  }, [
-    online,
-    state.status.ready,
-    modeState.ready,
-    modeState.offlineMode,
-    modeState.switchingMode,
-    retry,
-  ]);
+  }, [online, state.status.ready]);
   useEffect(() => {
     if (
       online &&
       state.status.ready &&
       state.status.pending &&
-      modeState.ready &&
-      !modeState.offlineMode &&
-      !modeState.switchingMode &&
       foregroundRef.current
     )
       retry();
-  }, [
-    online,
-    state.status.ready,
-    state.status.pending,
-    modeState.ready,
-    modeState.offlineMode,
-    modeState.switchingMode,
-    retry,
-  ]);
+  }, [online, state.status.ready, state.status.pending, retry]);
   useEffect(() => {
     const listener = AppState.addEventListener('change', (value) => {
       // Background execution is best effort. Do not stop the just-requested
-      // exit refresh; only unmount/signout or offline mode cancels its next page.
+      // exit refresh; unmount or lost connectivity cancels the next page.
       if (value !== 'active' && value !== 'background') return;
       const foreground = value === 'active';
       if (foregroundRef.current === foreground) return;
       foregroundRef.current = foreground;
-      lifecycleRefreshPending.current = true;
-      void syncRef.current({ full: true }).catch(() => {});
+      if (foreground) requestCatalogRefresh();
+      else void syncRef.current({ full: true }).catch(() => {});
     });
     return () => listener.remove();
-  }, [retry]);
-  useEffect(() => {
-    if (!modeState.ready || modeState.offlineMode || modeState.promptDismissed)
-      return;
-    let current = true;
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    const observe = (network: Network.NetworkState) => {
-      if (!current) return;
-      if (timer) clearTimeout(timer);
-      if (!hasNoInternet(network)) mode.networkChanged(false);
-      else if (
-        AppState.currentState === 'active' ||
-        AppState.currentState === null
-      ) {
-        timer = setTimeout(() => {
-          if (current) mode.networkChanged(true);
-        }, 1500);
-      }
-    };
-    const check = () => {
-      void Network.getNetworkStateAsync()
-        .then(observe)
-        .catch(() => {});
-    };
-    const listener = Network.addNetworkStateListener(observe);
-    const foreground = AppState.addEventListener('change', (value) => {
-      if (value === 'active') check();
-      else if (timer) clearTimeout(timer);
-    });
-    check();
-    return () => {
-      current = false;
-      if (timer) clearTimeout(timer);
-      listener.remove();
-      foreground.remove();
-    };
-  }, [mode, modeState.ready, modeState.offlineMode, modeState.promptDismissed]);
+  }, [requestCatalogRefresh]);
+  useSyncRetry({
+    online,
+    ready: state.status.ready,
+    syncing: state.status.syncing,
+    failed: state.status.retryable === true,
+    successAt: state.status.lastSyncedAt,
+    retry: () =>
+      syncRef.current({
+        full: requestedRefresh.current > completedRefresh.current,
+      }),
+  });
   const context: OfflineContextValue = {
     engine,
     online,
-    offlineMode: modeState.offlineMode,
-    switchingMode: modeState.switchingMode,
-    modeError: modeState.modeError,
-    setOfflineMode,
     assertCanEditLibrary,
+    requestCatalogRefresh,
     refresh,
     flushPending,
     retry,
     resolveConflict,
   };
-  if (!state.status.ready || !modeState.ready)
+  if (!state.status.ready)
     return (
       <View
         style={{
@@ -597,18 +581,13 @@ export function OfflineProvider({
       >
         <ActivityIndicator color={palette.primary} />
         <Text>
-          {state.status.error ??
-            modeState.modeError ??
-            'Abrindo os cards salvos no aparelho…'}
+          {state.status.error ?? 'Abrindo os cards salvos no aparelho…'}
         </Text>
-        {(state.status.error || modeState.modeError) && (
+        {state.status.error && (
           <Pressable
             accessibilityRole="button"
             onPress={() => {
-              void Promise.all([
-                engine.load(profileRef.current),
-                mode.load(),
-              ]).then(() => syncRef.current({ full: true }));
+              void engine.load(profileRef.current);
             }}
           >
             <Text>Tentar de novo</Text>
@@ -619,93 +598,6 @@ export function OfflineProvider({
   return (
     <OfflineContext.Provider value={context}>
       {children}
-      <AppModal
-        visible={modeState.promptVisible}
-        transparent
-        animationType="fade"
-        onRequestClose={() => mode.dismissPrompt()}
-      >
-        <View
-          style={{
-            flex: 1,
-            backgroundColor: palette.scrim,
-            justifyContent: 'center',
-            padding: 24,
-          }}
-        >
-          <View
-            accessibilityViewIsModal
-            style={{
-              padding: 24,
-              gap: 16,
-              borderRadius: 24,
-              backgroundColor: palette.surface,
-              maxWidth: 480,
-              width: '100%',
-              alignSelf: 'center',
-            }}
-          >
-            <Text
-              accessibilityRole="header"
-              style={{ color: palette.ink, fontSize: 24, fontWeight: '800' }}
-            >
-              Continuar offline?
-            </Text>
-            <Text
-              style={{ color: palette.muted, fontSize: 15, lineHeight: 23 }}
-            >
-              A internet caiu. Você pode continuar no Benkyou e no Shiken com o
-              conteúdo já baixado. Seus estudos ficam neste aparelho até você
-              escolher sincronizar nas configurações.
-            </Text>
-            {modeState.modeError && (
-              <Text accessibilityRole="alert" style={{ color: palette.error }}>
-                {modeState.modeError}
-              </Text>
-            )}
-            <Pressable
-              accessibilityRole="button"
-              disabled={modeState.switchingMode}
-              onPress={() => {
-                void mode.setOfflineMode(true).catch(() => {});
-              }}
-              style={{
-                minHeight: 48,
-                padding: 14,
-                borderRadius: 14,
-                backgroundColor: palette.primary,
-                alignItems: 'center',
-                justifyContent: 'center',
-              }}
-            >
-              <Text style={{ color: palette.surface, fontWeight: '700' }}>
-                {modeState.switchingMode ? 'Preparando…' : 'Continuar offline'}
-              </Text>
-            </Pressable>
-            <Pressable
-              accessibilityRole="button"
-              disabled={modeState.switchingMode}
-              onPress={() => mode.dismissPrompt()}
-              style={{
-                minHeight: 48,
-                alignItems: 'center',
-                justifyContent: 'center',
-              }}
-            >
-              <Text style={{ color: palette.primary, fontWeight: '700' }}>
-                Agora não
-              </Text>
-            </Pressable>
-            <Text
-              style={{ color: palette.muted, fontSize: 12, lineHeight: 18 }}
-            >
-              Se escolher “Agora não”, este convite só aparece novamente ao
-              reabrir o app. Você pode ativar o modo offline pela engrenagem
-              quando quiser.
-            </Text>
-          </View>
-        </View>
-      </AppModal>
     </OfflineContext.Provider>
   );
 }

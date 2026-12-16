@@ -12,6 +12,7 @@ import {
 } from '../../../shared/jlpt';
 import type { Data, Saved } from './model';
 import { creditLocalQuests } from './quests';
+import { getContentLanguage } from '../../../shared/languages';
 
 export type JlptCommand = Extract<OfflineCommand, { type: `jlpt.${string}` }>;
 export function isJlptCommand(command: OfflineCommand): command is JlptCommand {
@@ -32,7 +33,12 @@ export function makeJlptCommand(
     return {
       type: 'jlpt.create',
       localId: localId(),
-      paper: (args as FunctionArgs<typeof api.jlpt.create>).paper,
+      paper: {
+        ...(args as FunctionArgs<typeof api.jlpt.create>).paper,
+        timingMode:
+          (args as FunctionArgs<typeof api.jlpt.create>).paper.timingMode ??
+          'untimed',
+      },
     };
   if (
     name === 'jlpt:update' ||
@@ -152,7 +158,16 @@ export function applyJlptLocal(
     return papers[index];
   }
   if (command.type === 'jlpt.start') {
-    if (attempts.some((attempt) => attempt.status === 'active'))
+    if (
+      attempts.some(
+        (attempt) =>
+          attempt.status === 'active' &&
+          getContentLanguage(attempt.snapshot) ===
+            getContentLanguage(command.snapshot) &&
+          attempt.questId ===
+            (command.questId ? id(command.questId) : undefined),
+      )
+    )
       throw new Error('Conclua a prova em andamento antes de começar outra.');
     const attempt = {
       ...startAttempt(command.snapshot, command.startedAt),
@@ -220,12 +235,22 @@ export function queryJlptLocal(
       null
     );
   if (name === 'jlpt:active')
-    return attempts.find((attempt) => attempt.status === 'active') ?? null;
+    return (
+      attempts.find(
+        (attempt) =>
+          attempt.status === 'active' &&
+          (!args.language ||
+            getContentLanguage(attempt.snapshot) === args.language) &&
+          attempt.questId === args.questId,
+      ) ?? null
+    );
   if (name === 'jlpt:history')
     return attempts
       .filter(
         (attempt) =>
-          !args.paperId || attempt.paperId === resolve(args.paperId, aliases),
+          (!args.language ||
+            getContentLanguage(attempt.snapshot) === args.language) &&
+          (!args.paperId || attempt.paperId === resolve(args.paperId, aliases)),
       )
       .sort((a, b) => b.startedAt - a.startedAt);
   if (name === 'jlpt:search') {
@@ -237,6 +262,7 @@ export function queryJlptLocal(
       .filter(
         (paper) =>
           paper.archived === (args.archived ?? false) &&
+          (!args.language || getContentLanguage(paper) === args.language) &&
           (!args.level || paper.level === args.level) &&
           (!query ||
             [paper.title, paper.description, paper.source]

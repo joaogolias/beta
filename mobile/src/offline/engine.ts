@@ -1,7 +1,18 @@
+import {
+  conflictOperations,
+  nextOperation,
+  preservePendingBase,
+} from './queue';
 import type { FunctionArgs } from 'convex/server';
 import type { api } from '../../../backend/convex/_generated/api';
 import type { OfflineCommand } from '../../../backend/convex/offlineValidators';
 import type { Doc } from '../../../backend/convex/_generated/dataModel';
+import {
+  getContentLanguage,
+  sameStudyContext,
+  validateLanguagePreferences,
+  type LanguagePreferences,
+} from '../../../shared/languages';
 import { makeJlptCommand } from './jlpt';
 import {
   storyReadingKey,
@@ -55,6 +66,8 @@ export type Conflict = {
   message: string;
   canForce: boolean;
   kind: 'card' | 'session';
+  operationId?: string;
+  pending?: number;
 };
 export type EngineStatus = {
   resetVersion: number;
@@ -62,6 +75,7 @@ export type EngineStatus = {
   pending: number;
   syncing: boolean;
   error: string | null;
+  retryable?: boolean;
   conflict: Conflict | null;
   lastSyncedAt: number | null;
 };
@@ -139,7 +153,8 @@ function availableQuest(data: Data, questId: string, now: number) {
     throw new Error('Esta quest já foi concluída.');
   if (now < Math.max(quest.startsAt, quest.createdAt))
     throw new Error('Esta quest ainda não começou.');
-  if (now >= quest.dueAt) throw new Error('O prazo desta quest terminou.');
+  if (quest.dueAt !== undefined && now >= quest.dueAt)
+    throw new Error('O prazo desta quest terminou.');
   return quest;
 }
 export class OfflineEngine {
@@ -190,6 +205,20 @@ export class OfflineEngine {
       status: {
         ...this.current.status,
         ...patch,
+        conflict: (() => {
+          const rejected = saved?.queue.find((p) => p.conflict);
+          return rejected && saved && this.current.data
+            ? {
+                ...rejected.conflict!,
+                operationId: rejected.id,
+                pending: conflictOperations(
+                  saved,
+                  this.current.data,
+                  rejected.id,
+                ).size,
+              }
+            : null;
+        })(),
         pending: saved?.queue.length ?? 0,
         lastSyncedAt: saved?.lastSyncedAt ?? null,
       },
@@ -389,6 +418,11 @@ export class OfflineEngine {
   ): OfflineCommand {
     const localId = () => `local:${this.deps.uuid()}`;
     const now = this.deps.now?.() ?? Date.now();
+    if (name === 'users:setLanguages')
+      return {
+        type: 'languages.set',
+        ...validateLanguagePreferences(args as LanguagePreferences),
+      };
     const questId = typeof args.questId === 'string' ? args.questId : undefined;
     const storyContext = questId ? { questId } : {};
     const storyVersion = name.startsWith('stories:')
@@ -686,9 +720,14 @@ export class OfflineEngine {
       const { saved, data } = this.current;
       if (!saved || !data)
         throw new Error('Aguarde o armazenamento ficar pronto.');
-      if (this.current.status.conflict)
+      if (
+        this.current.status.conflict &&
+        !/^(study|quests|stories):|^jlpt:(start|answer|advance|finish)$|^users:setLanguages$/.test(
+          name,
+        )
+      )
         throw new Error(
-          'Resolva a sincronização pendente antes de fazer novas alterações.',
+          'Resolva a sincronização pendente antes de alterar a biblioteca.',
         );
       if (name === 'quests:start') {
         const quest = availableQuest(
@@ -720,19 +759,26 @@ export class OfflineEngine {
         }
       }
       if (name === 'study:start') {
-        const active = data.sessions.find((s) => s.status === 'active');
+        const active = data.sessions.find(
+          (s) =>
+            s.status === 'active' &&
+            sameStudyContext(s, { filters: capturedArgs }),
+        );
         if (active) return active;
       }
       if (name === 'jlpt:start') {
+        const paper = data.jlptPapers?.find(
+          (item) =>
+            item._id === resolveId(String(capturedArgs.paperId), saved.aliases),
+        );
         const active = data.jlptAttempts?.find(
-          (attempt) => attempt.status === 'active',
+          (attempt) =>
+            attempt.status === 'active' &&
+            !attempt.questId &&
+            getContentLanguage(attempt.snapshot) === getContentLanguage(paper),
         );
         if (active) return active;
       }
-      if (saved.queue.length >= 2000)
-        throw new Error(
-          'Conecte para sincronizar suas pendências antes de continuar.',
-        );
       const command = this.makeCommand(name, capturedArgs, data, saved.aliases);
       // Keep an oversized frozen session out of the journal: the server could
       // never accept it, even after reconnecting. Count UTF-8 without native APIs.
@@ -768,7 +814,44 @@ export class OfflineEngine {
     this.stopped = false;
   }
   reportSyncError(error: string) {
-    if (!this.stopped) this.publish({ error });
+    if (!this.stopped) this.publish({ error, retryable: true });
+  }
+  hasPendingWork() {
+    return Boolean(
+      this.current.saved &&
+      this.current.data &&
+      nextOperation(this.current.saved, this.current.data),
+    );
+  }
+  private async rejectOperation(operationId: string, cause: unknown) {
+    const code = conflictCode(cause);
+    if (code !== 'CONFLICT' && code !== 'VALIDATION' && code !== 'UNAVAILABLE')
+      return false;
+    await this.exclusive(async () => {
+      const next = clone(this.current.saved!);
+      const pending = next.queue.find((p) => p.id === operationId);
+      if (!pending) return;
+      const command = pending.command;
+      pending.conflict = {
+        message: message(cause),
+        kind:
+          command.type.startsWith('card.') ||
+          command.type === 'jlpt.update' ||
+          command.type === 'jlpt.archive'
+            ? 'card'
+            : 'session',
+        canForce:
+          code === 'CONFLICT' &&
+          (command.type === 'card.update' ||
+            command.type === 'card.archive' ||
+            command.type === 'jlpt.update' ||
+            command.type === 'jlpt.archive' ||
+            command.type === 'study.start'),
+      };
+      await this.save(next);
+      this.publish({ error: message(cause), retryable: false });
+    });
+    return true;
   }
   /** Acknowledgements already contain the documents needed to reconcile a study. */
   synchronizePending(
@@ -782,23 +865,18 @@ export class OfflineEngine {
     pull: (() => Promise<Data>) | undefined,
     connected: () => boolean,
   ) {
-    if (
-      this.working ||
-      this.stopped ||
-      !connected() ||
-      !this.current.saved ||
-      this.current.status.conflict
-    )
+    if (this.working || this.stopped || !connected() || !this.current.saved)
       return false;
     this.working = true;
-    this.publish({ syncing: true, error: null });
+    this.publish({ syncing: true, error: null, retryable: false });
     try {
       while (!this.stopped && connected()) {
         const pending = await this.exclusive(async () => {
           const saved = this.current.saved!;
-          if (!saved.queue.length) return null;
+          const selected = nextOperation(saved, this.current.data!);
+          if (!selected) return null;
           const next = clone(saved);
-          const head = next.queue[0];
+          const head = next.queue.find((p) => p.id === selected.id)!;
           if (!head.sent) {
             const command = clone(head.command);
             if (
@@ -821,11 +899,19 @@ export class OfflineEngine {
         // Persisting the exact retry payload can yield while the user enters
         // offline mode or signs out. Keep that payload, but do not send it.
         if (!pending || this.stopped || !connected()) break;
-        const reply = await send(pending.id, pending.sent!);
+        let reply: Reply;
+        try {
+          reply = await send(pending.id, pending.sent!);
+        } catch (cause) {
+          if (this.stopped || !connected()) return false;
+          if (await this.rejectOperation(pending.id, cause)) continue;
+          throw cause;
+        }
         if (this.stopped) return false;
         await this.exclusive(async () => {
           const next = clone(this.current.saved!);
-          if (next.queue[0]?.id !== pending.id) return;
+          const pendingIndex = next.queue.findIndex((p) => p.id === pending.id);
+          if (pendingIndex < 0) return;
           for (const mapping of reply.mappings)
             next.aliases[mapping.localId] = mapping.serverId;
           next.base = remapData(next.base, next.aliases);
@@ -836,7 +922,8 @@ export class OfflineEngine {
             pending.sent.force
           )
             for (const s of next.base.sessions)
-              if (s.status === 'active') s.status = 'ended';
+              if (s.status === 'active' && sameStudyContext(s, command))
+                s.status = 'ended';
           applyLocal(next.base, command, next.aliases, true);
           if (reply.story)
             next.base.stories = [
@@ -893,25 +980,20 @@ export class OfflineEngine {
             next.base.presentations = next.base.presentations.map((item) =>
               item._id === p._id ? p : item,
             );
-          next.queue.shift();
+          next.queue.splice(pendingIndex, 1);
           if (!next.queue.length)
             next.lastSyncedAt = this.deps.now?.() ?? Date.now();
           await this.save(next);
         });
       }
-      if (
-        pull &&
-        !this.stopped &&
-        connected() &&
-        !this.current.saved!.queue.length
-      ) {
+      if (pull && !this.stopped && connected() && !this.hasPendingWork()) {
         const contentRevision = this.contentRevision;
         const downloaded = await pull();
         if (this.stopped || !connected()) return false;
         return await this.exclusive(async () => {
           if (this.stopped || !connected()) return false;
           const next = clone(this.current.saved!);
-          if (next.queue.length) return false; // A local write made while downloading always wins until its own ACK.
+          if (nextOperation(next, this.current.data!)) return false; // An independent local write still needs its own ACK.
           // A confirmed form save can finish while catalogue pages are loading.
           // Overlay those newer documents instead of replacing them with an old page.
           for (const { revision, content } of this.confirmedContent.values()) {
@@ -949,6 +1031,7 @@ export class OfflineEngine {
             new Set(this.openStories.keys()),
             new Set(this.openStories.keys()),
           );
+          preservePendingBase(downloaded, next, this.current.data!);
           next.base = downloaded;
           next.lastSyncedAt = this.deps.now?.() ?? Date.now();
           await this.save(next);
@@ -959,33 +1042,7 @@ export class OfflineEngine {
       // Entering offline mode intentionally aborts an in-flight download.
       // Keep its journal intact; real failures will surface on the next retry.
       if (this.stopped || !connected()) return false;
-      const code = conflictCode(cause);
-      const command = this.current.saved?.queue[0]?.command;
-      const blocked =
-        code === 'CONFLICT' || code === 'VALIDATION' || code === 'UNAVAILABLE';
-      this.publish({
-        error: message(cause),
-        ...(blocked && command
-          ? {
-              conflict: {
-                message: message(cause),
-                kind:
-                  command.type.startsWith('card.') ||
-                  command.type === 'jlpt.update' ||
-                  command.type === 'jlpt.archive'
-                    ? 'card'
-                    : 'session',
-                canForce:
-                  code === 'CONFLICT' &&
-                  (command.type === 'card.update' ||
-                    command.type === 'card.archive' ||
-                    command.type === 'jlpt.update' ||
-                    command.type === 'jlpt.archive' ||
-                    command.type === 'study.start'),
-              },
-            }
-          : {}),
-      });
+      this.publish({ error: message(cause), retryable: true });
     } finally {
       this.working = false;
       this.publish({ syncing: false });
@@ -1006,43 +1063,100 @@ export class OfflineEngine {
     assertCurrent();
     if (this.working)
       throw new Error('Aguarde a sincronização atual terminar.');
+    const initial = this.current.saved;
+    const baseline = JSON.stringify(initial?.base);
+    const target = initial?.queue.find((p) => p.conflict);
+    if (!target) throw new Error('Não há pendência em conflito para revisar.');
+    const affected =
+      target && initial
+        ? conflictOperations(initial, this.current.data!, target.id)
+        : new Set<string>();
     if (choice === 'cloud') {
       const downloaded = await pull();
       await this.exclusive(async () => {
         assertCurrent();
         const next = clone(this.current.saved!);
+        if (JSON.stringify(next.base) !== baseline)
+          throw new Error(
+            'Seus dados foram atualizados durante a revisão. As respostas foram preservadas; abra novamente a revisão para usar a versão da nuvem.',
+          );
+        if (target) {
+          if (!next.queue.some((p) => p.id === target.id))
+            throw new Error('Esta pendência mudou. Abra novamente a revisão.');
+          const currentAffected = conflictOperations(
+            next,
+            this.current.data!,
+            target.id,
+          );
+          if ([...currentAffected].some((id) => !affected.has(id)))
+            throw new Error(
+              'Há novas respostas vinculadas a esta pendência. Elas foram preservadas; revise novamente antes de usar a versão da nuvem.',
+            );
+        }
+        next.queue = next.queue.filter((p) => !affected.has(p.id));
+        const retainedProjection = project(next);
+        const discardedStories = new Set(
+          initial!.queue
+            .filter((p) => affected.has(p.id))
+            .flatMap((p) =>
+              'storyId' in p.command
+                ? [storyReadingKey(p.command.storyId, p.command.questId)]
+                : [],
+            ),
+        );
+        const retainedBase = clone(next.base);
+        retainedBase.stories = retainedBase.stories?.filter(
+          (s) => !discardedStories.has(storyReadingKey(s.id, s.questId)),
+        );
+        retainedBase.storyProgress = retainedBase.storyProgress?.filter(
+          (p) => !discardedStories.has(storyReadingKey(p.storyId, p.questId)),
+        );
+        const retainedReaders = new Set(
+          [...this.openStories.keys()].filter(
+            (key) => !discardedStories.has(key),
+          ),
+        );
+        if (next.queue.length || retainedReaders.size)
+          mergeStoryCache(
+            downloaded,
+            retainedBase,
+            retainedReaders,
+            retainedReaders,
+          );
+        preservePendingBase(downloaded, next, retainedProjection);
         next.base = downloaded;
-        next.queue = [];
         next.lastSyncedAt = this.deps.now?.() ?? Date.now();
         await this.save(next);
         this.publish({
-          conflict: null,
           error: null,
+          retryable: false,
           resetVersion: this.current.status.resetVersion + 1,
         });
       });
     } else
       await this.exclusive(async () => {
         assertCurrent();
-        if (!this.current.status.conflict?.canForce)
+        const next = clone(this.current.saved!);
+        const pending = next.queue.find((p) => p.id === target?.id);
+        if (!pending?.conflict?.canForce)
           throw new Error(
             'Esta pendência precisa ser resolvida na biblioteca.',
           );
-        const next = clone(this.current.saved!);
-        const head = next.queue[0];
+        const command = pending.command;
         if (
-          head.command.type !== 'card.update' &&
-          head.command.type !== 'card.archive' &&
-          head.command.type !== 'jlpt.update' &&
-          head.command.type !== 'jlpt.archive' &&
-          head.command.type !== 'study.start'
+          command.type !== 'card.update' &&
+          command.type !== 'card.archive' &&
+          command.type !== 'jlpt.update' &&
+          command.type !== 'jlpt.archive' &&
+          command.type !== 'study.start'
         )
           return;
-        head.command.force = true;
-        delete head.sent;
-        head.id = this.deps.uuid();
+        command.force = true;
+        delete pending.sent;
+        delete pending.conflict;
+        pending.id = this.deps.uuid();
         await this.save(next);
-        this.publish({ conflict: null, error: null });
+        this.publish({ error: null, retryable: false });
       });
   }
 }

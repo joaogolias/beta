@@ -3,7 +3,12 @@ import { getFunctionName } from 'convex/server';
 import { afterEach, beforeEach, expect, test, vi } from 'vitest';
 import type { QuestSnapshot } from '../../../shared/quests';
 import { QuestsEntry, QuestsScreen } from './QuestsScreen';
-import { mergeQuestHistory, relativeQuestTime } from './presentation';
+import {
+  groupQuests,
+  mergeQuestHistory,
+  questEntryState,
+  relativeQuestTime,
+} from './presentation';
 import { palette } from '../theme';
 
 vi.mock('react-native', () => ({
@@ -45,7 +50,7 @@ function quest(patch: Partial<QuestSnapshot> = {}): QuestSnapshot {
 }
 let snapshot: { quests: QuestSnapshot[]; hasMoreHistory: boolean } | undefined;
 let active: { questId: string } | null;
-let offline: { online: boolean; offlineMode: boolean; pending: number };
+let offline: { online: boolean; pending: number };
 let history: {
   results: QuestSnapshot[];
   status: 'LoadingFirstPage' | 'LoadingMore' | 'CanLoadMore' | 'Exhausted';
@@ -64,7 +69,7 @@ beforeEach(() => {
   vi.setSystemTime(now);
   snapshot = { quests: [quest()], hasMoreHistory: false };
   active = null;
-  offline = { online: true, offlineMode: false, pending: 0 };
+  offline = { online: true, pending: 0 };
   history = { results: [], status: 'Exhausted', loadMore: vi.fn() };
   start = vi.fn(async (_args: { id: string }) => ({
     kind: 'study' as const,
@@ -170,7 +175,7 @@ test.each([
 );
 
 test('ignores expired, cancelled and scheduled quests when available quests are done, including offline history', async () => {
-  offline = { online: false, offlineMode: true, pending: 0 };
+  offline = { online: false, pending: 0 };
   snapshot = {
     hasMoreHistory: true,
     quests: [
@@ -227,7 +232,7 @@ test('keeps cards compact and starts the exact quest directly without preference
     card.findAllByProps({ accessibilityRole: 'header' })[0].props.children,
   ).toBe('Primeira subida');
   expect(textContent()).toContain(
-    'Primeira subida\nCriada em 09/10/2026\nExpira em 1 h\nComeçar',
+    'Primeira subida\nJaponês\nCriada em 09/10/2026\nExpira em 1 h\nComeçar',
   );
   await act(async () => button('Começar: Primeira subida').props.onPress());
   expect(start).toHaveBeenCalledExactlyOnceWith({ id: 'quest-one' });
@@ -370,6 +375,39 @@ test('formats arbitrary relative deadlines', () => {
     'Expira em 3 dias',
   );
 });
+test('shows a quest without an expiry as active and keeps it startable after time passes', async () => {
+  snapshot!.quests = [quest({ dueAt: undefined })];
+  await mount();
+  expect(textContent()).toContain('Sem prazo');
+  expect(textContent()).not.toContain('Expira em');
+  await act(async () => {
+    vi.advanceTimersByTime(86_400_000);
+  });
+  expect(textContent()).toContain('Sem prazo');
+  expect(button('Começar: Primeira subida').props.disabled).toBe(false);
+  await act(async () => button('Começar: Primeira subida').props.onPress());
+  expect(start).toHaveBeenCalledWith({ id: 'quest-one' });
+});
+test('orders expiring quests first and gives untimed quests their normal completion and future states', () => {
+  const noDeadline = quest({ id: 'untimed', dueAt: undefined });
+  const expiring = quest({ id: 'timed' });
+  expect(
+    groupQuests([noDeadline, expiring], now).active.map((q) => q.id),
+  ).toEqual(['timed', 'untimed']);
+  expect(questEntryState([noDeadline], now + 365 * 86_400_000)).toMatchObject({
+    complete: false,
+    caption: '1 quest para concluir',
+  });
+  expect(
+    questEntryState([{ ...noDeadline, completedAt: now }], now + 86_400_000),
+  ).toMatchObject({ complete: true });
+  expect(
+    relativeQuestTime({ ...noDeadline, startsAt: now + 60_000 }, now),
+  ).toBe('Começa em 1 min · sem prazo');
+  expect(
+    groupQuests([{ ...noDeadline, cancelledAt: now }], now).closed,
+  ).toHaveLength(1);
+});
 test('keeps the completion day in the quest timezone after expiry', () => {
   const completed = quest({ completedAt: now, dueAt: now + 1 });
   expect(relativeQuestTime(completed, now + 60_000)).toBe('Concluída hoje');
@@ -395,7 +433,7 @@ test('requests and paginates older quests only on demand', async () => {
 test('keeps truncated history explicit and respects the offline choice', async () => {
   snapshot!.hasMoreHistory = true;
   snapshot!.quests = [quest({ completedAt: now })];
-  offline.offlineMode = true;
+  offline.online = false;
   await mount();
   await act(async () => button('Concluídas').props.onPress());
   expect(button('Consultar histórico completo').props.disabled).toBe(true);
@@ -475,49 +513,24 @@ test('only claims no completed quests after the requested history is exhausted',
   expect(textContent()).toContain('Nenhuma quest concluída ainda');
   expect(textContent()).not.toContain('no histórico recente');
 });
-test('keeps history marked as recent while pending writes make the hook fall back to local pages', async () => {
+test('opens older history while a quest answer is waiting to be sent', async () => {
   snapshot!.hasMoreHistory = true;
   offline.pending = 1;
+  const completed = quest({
+    completedAt: now,
+    completedCardIds: quest().cardIds,
+  });
+  snapshot!.quests = [completed];
+  history.results = [
+    quest(),
+    quest({ id: 'older', title: 'Anterior', completedAt: now }),
+  ];
   history.status = 'Exhausted';
   await mount();
   await act(async () => button('Concluídas').props.onPress());
-  expect(button('Consultar histórico completo').props.disabled).toBe(true);
-  expect(textContent()).toContain(
-    'Nenhuma quest concluída no histórico recente',
-  );
-  expect(textContent()).toContain('após sincronizar as atividades pendentes');
-  expect(pageArgs).toBe('skip');
-
-  offline.pending = 0;
-  history.status = 'LoadingFirstPage';
-  await act(async () => tree.update(<QuestsScreen onStarted={onStarted} />));
-  expect(button('Consultar histórico completo').props.disabled).toBe(false);
   await act(async () => button('Consultar histórico completo').props.onPress());
-  expect(textContent()).toContain('Consultando histórico');
-  expect(pageArgs).toEqual({ status: 'all' });
-
-  offline.pending = 1;
-  history.status = 'Exhausted';
-  await act(async () => tree.update(<QuestsScreen onStarted={onStarted} />));
-  expect(textContent()).toContain(
-    'Nenhuma quest concluída no histórico recente',
-  );
-  expect(textContent()).not.toContain('Nenhuma quest concluída ainda');
-  expect(textContent()).not.toContain('Consultando histórico');
-
-  offline.pending = 0;
-  history.results = [
-    quest({
-      id: 'old-completion',
-      title: 'Conquista antiga',
-      completedAt: now - 86_400_000,
-    }),
-  ];
-  await act(async () => tree.update(<QuestsScreen onStarted={onStarted} />));
-  expect(button('Concluída: Conquista antiga')).toBeDefined();
-  expect(textContent()).not.toContain(
-    'após sincronizar as atividades pendentes',
-  );
+  expect(button('Concluída: Primeira subida')).toBeDefined();
+  expect(button('Concluída: Anterior')).toBeDefined();
 });
 
 test('keeps the latest completion above older history even if its deadline was later', async () => {

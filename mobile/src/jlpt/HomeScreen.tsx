@@ -4,20 +4,21 @@ import { api } from '../../../backend/convex/_generated/api';
 import type { Id } from '../../../backend/convex/_generated/dataModel';
 import {
   blocksForLevel,
-  JLPT_LEVELS,
+  paperTimingMode,
   JLPT_SKILLS,
   JLPT_STRUCTURE_SOURCE,
-  SKILL_LABELS,
+  TOEFL_STRUCTURE_SOURCE,
+  skillLabel,
   summarizeAttempt,
   validateReady,
-  type JlptLevel,
+  type PaperLevel,
 } from '../../../shared/jlpt';
 import {
-  useMutation,
-  useOfflineStatus,
-  usePaginatedQuery,
-  useQuery,
-} from '../offline/hooks';
+  getContentLanguage,
+  getStudyLanguage,
+} from '../../../shared/languages';
+import { useStudyLanguage } from '../languages/context';
+import { useMutation, usePaginatedQuery, useQuery } from '../offline/hooks';
 import {
   Action,
   Choice,
@@ -31,42 +32,54 @@ import { errorMessage } from '../alphabet/form';
 import { BlockPlan, styles } from './ui';
 import { downloadMedia, getCachedMedia } from './media';
 import { preparePaperMedia } from './mediaPolicy';
+import { useMediaAccess } from './useMediaAccess';
 import { RockTexture } from '../brand/RockTexture';
 
 export function JlptHomeScreen({
-  initialLevel = 'N5',
+  initialLevel,
   onCreate,
   onOpen,
   onAttempt,
 }: {
-  initialLevel?: JlptLevel;
+  initialLevel?: PaperLevel;
   onCreate: () => void;
   onOpen: (id: Id<'jlptPapers'>) => void;
   onAttempt: (id: Id<'jlptAttempts'>, questId?: Id<'quests'>) => void;
 }) {
-  const [level, setLevel] = useState<JlptLevel>(initialLevel);
+  const { language, definition } = useStudyLanguage();
+  const english = language === 'en';
+  const [level, setLevel] = useState<PaperLevel>(
+    initialLevel ?? definition.levels[0],
+  );
   const [query, setQuery] = useState('');
   const [archived, setArchived] = useState(false);
   const papers = usePaginatedQuery(
     api.jlpt.search,
-    { level, archived, ...(query.trim() ? { query: query.trim() } : {}) },
+    {
+      language,
+      level,
+      archived,
+      ...(query.trim() ? { query: query.trim() } : {}),
+    },
     { initialNumItems: 12 },
   );
   const history = usePaginatedQuery(
     api.jlpt.history,
-    {},
+    { language },
     { initialNumItems: 6 },
   );
-  const active = useQuery(api.jlpt.active, {});
+  const active = useQuery(api.jlpt.active, { language });
   return (
     <View style={styles.screen}>
       <View style={styles.stack}>
-        <Text style={styles.eyebrow}>SHIKEN / SIMULADOS JLPT</Text>
+        <Text style={styles.eyebrow}>
+          {english ? 'INGLÊS / TREINOS TOEFL' : 'SHIKEN / SIMULADOS JLPT'}
+        </Text>
         <Text accessibilityRole="header" style={styles.title}>
-          試験
+          {english ? 'Provas de inglês' : '試験'}
         </Text>
         <Text style={styles.intro}>
-          Entre no ritmo da prova.{'\n'}Blocos com tempo, alternativas e um
+          Entre no ritmo da prova.{'\n'}Blocos no seu ritmo, alternativas e um
           resultado para aprender.
         </Text>
       </View>
@@ -76,7 +89,9 @@ export function JlptHomeScreen({
           <Text style={styles.heroCopy}>SEU SIMULADO ESTÁ EM ANDAMENTO</Text>
           <Text style={styles.heroTitle}>{active.snapshot.title}</Text>
           <Text style={styles.heroCopy}>
-            O cronômetro continua contando mesmo fora desta tela.
+            {active.blockDeadlineAt === undefined
+              ? 'Sem limite de tempo. Retome de onde parou.'
+              : 'O cronômetro continua contando mesmo fora desta tela.'}
           </Text>
           <Action
             label="Continuar simulado"
@@ -90,7 +105,7 @@ export function JlptHomeScreen({
         contentContainerStyle={styles.row}
         accessibilityLabel="Escolher nível do simulado"
       >
-        {JLPT_LEVELS.map((item) => (
+        {definition.levels.map((item) => (
           <Pressable
             key={item}
             accessibilityRole="radio"
@@ -104,15 +119,18 @@ export function JlptHomeScreen({
               {item}
             </Text>
             <Text style={[styles.levelCaption, item === level && styles.white]}>
-              {blocksForLevel(item).reduce(
-                (total, block) => total + block.minutes,
-                0,
-              )}{' '}
-              min · {blocksForLevel(item).length} blocos
+              {blocksForLevel(item).length} blocos
             </Text>
           </Pressable>
         ))}
       </ScrollView>
+      {english && (
+        <Notice>
+          Treine Reading e Listening com referência nas faixas TOEFL 1–6. As
+          questões objetivas não avaliam Speaking e Writing e não geram uma nota
+          oficial TOEFL.
+        </Notice>
+      )}
       <View style={styles.row}>
         <Text accessibilityRole="header" style={styles.sectionTitle}>
           Seus simulados · {level}
@@ -149,7 +167,10 @@ export function JlptHomeScreen({
           >
             <Text style={styles.cardTitle}>{paper.title}</Text>
             <Text style={styles.meta}>
-              {paper.level} · {paper.questions.length} questões
+              {paper.level} · {paper.questions.length} questões ·{' '}
+              {paperTimingMode(paper) === 'untimed'
+                ? 'Sem limite de tempo'
+                : 'Com tempo do JLPT'}
             </Text>
             {paper.description && (
               <Text numberOfLines={3} style={styles.intro}>
@@ -235,13 +256,14 @@ export function JlptPaperScreen({
   onAttempt: (id: Id<'jlptAttempts'>, questId?: Id<'quests'>) => void;
 }) {
   const paper = useQuery(api.jlpt.get, { id: paperId });
-  const active = useQuery(api.jlpt.active, {});
+  const active = useQuery(api.jlpt.active, {
+    language: getContentLanguage(paper ?? undefined),
+  });
   const start = useMutation(api.jlpt.start),
     archive = useMutation(api.jlpt.archive),
     restore = useMutation(api.jlpt.restore);
   const command = useCommand();
-  const { offlineMode, online, switchingMode, assertCanEditLibrary } =
-    useOfflineStatus();
+  const { online, assertOnline } = useMediaAccess();
   const [prepared, setPrepared] = useState(false);
   const [downloadStatus, setDownloadStatus] = useState('');
   if (paper === undefined) return <Loading label="Abrindo o simulado…" />;
@@ -254,6 +276,9 @@ export function JlptPaperScreen({
       </Notice>
     );
   let incomplete: string | null = null;
+  const language = getContentLanguage(paper);
+  const english = language === 'en';
+  const timed = paperTimingMode(paper) === 'jlpt';
   try {
     validateReady(paper);
   } catch (error) {
@@ -273,7 +298,7 @@ export function JlptPaperScreen({
     await preparePaperMedia(urls, {
       getCachedMedia,
       downloadMedia,
-      assertOnline: assertCanEditLibrary,
+      assertOnline,
       onProgress: (current, total) =>
         setDownloadStatus(`Conferindo mídia ${current} de ${total}…`),
     });
@@ -284,17 +309,18 @@ export function JlptPaperScreen({
     <View style={styles.screen}>
       <View style={styles.hero}>
         <RockTexture tone="dark" />
-        <Text style={styles.heroCopy}>SIMULADO {paper.level}</Text>
+        <Text style={styles.heroCopy}>
+          {getStudyLanguage(language).name} · {english ? 'TOEFL ' : 'JLPT '}
+          {paper.level}
+        </Text>
         <Text accessibilityRole="header" style={styles.heroTitle}>
           {paper.title}
         </Text>
         <Text style={styles.heroCopy}>
           {paper.questions.length} questões ·{' '}
-          {blocksForLevel(paper.level).reduce(
-            (total, block) => total + block.minutes,
-            0,
-          )}{' '}
-          minutos
+          {timed
+            ? `${blocksForLevel(paper.level).reduce((total, block) => total + block.minutes, 0)} minutos`
+            : 'Sem limite de tempo'}
         </Text>
       </View>
       {paper.description && (
@@ -311,11 +337,11 @@ export function JlptPaperScreen({
       <Text accessibilityRole="header" style={styles.sectionTitle}>
         Seu percurso
       </Text>
-      <BlockPlan level={paper.level} />
+      <BlockPlan level={paper.level} timed={timed} />
       <View style={styles.card}>
         {JLPT_SKILLS.map((skill) => (
           <Text key={skill} style={ui.body}>
-            {SKILL_LABELS[skill]} ·{' '}
+            {skillLabel(skill, language)} ·{' '}
             {
               paper.questions.filter((question) => question.skill === skill)
                 .length
@@ -330,22 +356,37 @@ export function JlptPaperScreen({
           mesmo bloco. Ao avançar, o bloco anterior é encerrado.
         </Text>
         <Text style={ui.body}>
-          O tempo não pausa ao sair do app. Entre blocos, você escolhe quando
-          começar o próximo. A correção aparece só ao entregar.
+          {timed
+            ? 'O tempo não pausa ao sair do app. Entre blocos, você escolhe quando começar o próximo.'
+            : 'Este simulado não tem cronômetro. Você pode sair e retomar quando quiser.'}{' '}
+          A correção aparece só ao entregar.
         </Text>
         <Text style={ui.note}>
-          Os tempos seguem a estrutura do JLPT. A quantidade de questões depende
-          do seu material. O resultado mostra acertos brutos; não é a nota
-          oficial de 0 a 180 nem uma aprovação oficial.
+          {english ? (
+            'Treino objetivo de Reading e Listening, com vocabulário e gramática de apoio. Não avalia Speaking nem Writing e não estima a nota oficial TOEFL de 1 a 6.'
+          ) : (
+            <>
+              {timed ? 'Os tempos seguem a estrutura do JLPT. ' : ''}A
+              quantidade de questões depende do seu material. O resultado mostra
+              acertos brutos; não é a nota oficial de 0 a 180 nem uma aprovação
+              oficial.
+            </>
+          )}
         </Text>
         <Pressable
           accessibilityRole="link"
           onPress={() => {
-            void Linking.openURL(JLPT_STRUCTURE_SOURCE);
+            void Linking.openURL(
+              english ? TOEFL_STRUCTURE_SOURCE : JLPT_STRUCTURE_SOURCE,
+            );
           }}
           style={styles.outlineButton}
         >
-          <Text style={styles.buttonText}>Ver estrutura oficial do JLPT ↗</Text>
+          <Text style={styles.buttonText}>
+            {english
+              ? 'Ver referência oficial do TOEFL ↗'
+              : 'Ver estrutura oficial do JLPT ↗'}
+          </Text>
         </Pressable>
       </View>
       {paper.source && (
@@ -394,7 +435,7 @@ export function JlptPaperScreen({
         <Action
           secondary
           label={
-            prepared || offlineMode || !online || switchingMode
+            prepared || !online
               ? 'Conferir mídia offline'
               : 'Preparar áudios e imagens para offline'
           }

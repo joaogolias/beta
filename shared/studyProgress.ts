@@ -1,13 +1,16 @@
+import { getStudyLanguage, type ProficiencyLevel } from './languages';
 export type ProgressCategory =
   'all' | 'alphabet' | 'vocabulary' | 'grammar' | 'exam';
-export type ProgressLevel = 'N1' | 'N2' | 'N3' | 'N4' | 'N5';
+export type ProgressLevel = ProficiencyLevel;
 export type ProgressFilters = {
+  language?: string;
   category?: ProgressCategory;
   level?: ProgressLevel;
   archived?: boolean;
 };
 
 export type ProgressCard = {
+  language?: string;
   _id: string;
   category: Exclude<ProgressCategory, 'all'>;
   archived: boolean;
@@ -40,18 +43,28 @@ export function aggregateStudyProgress(
   stats: readonly ProgressStats[],
   filters: ProgressFilters = {},
 ): ProgressOverview {
+  const language = filters.language?.trim().toLowerCase();
   const selected = new Map(
     cards
       .filter(
         (card) =>
           card.category !== 'exam' &&
+          (!language ||
+            (card.language ?? 'ja').toLowerCase() === language ||
+            (!language.includes('-') &&
+              (card.language ?? 'ja')
+                .toLowerCase()
+                .startsWith(`${language}-`))) &&
           card.archived === (filters.archived ?? false) &&
           (!filters.category ||
             filters.category === 'all' ||
             card.category === filters.category) &&
           (!filters.level ||
             card.classifications.some(
-              (item) => item.scheme === 'jlpt' && item.level === filters.level,
+              (item) =>
+                item.scheme ===
+                  getStudyLanguage(filters.language ?? card.language)
+                    .classificationScheme && item.level === filters.level,
             )),
       )
       .map((card) => [card._id, card]),

@@ -23,6 +23,7 @@ import type * as jlptAuthorship from "../jlptAuthorship.js";
 import type * as jlptDevSeed from "../jlptDevSeed.js";
 import type * as jlptDomain from "../jlptDomain.js";
 import type * as jlptValidators from "../jlptValidators.js";
+import type * as languageValidators from "../languageValidators.js";
 import type * as libraryOrder from "../libraryOrder.js";
 import type * as mcpAuth from "../mcpAuth.js";
 import type * as mcpGateway from "../mcpGateway.js";
@@ -78,6 +79,7 @@ declare const fullApi: ApiFromModules<{
   jlptDevSeed: typeof jlptDevSeed;
   jlptDomain: typeof jlptDomain;
   jlptValidators: typeof jlptValidators;
+  languageValidators: typeof languageValidators;
   libraryOrder: typeof libraryOrder;
   mcpAuth: typeof mcpAuth;
   mcpGateway: typeof mcpGateway;

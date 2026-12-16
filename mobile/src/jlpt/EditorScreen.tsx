@@ -3,9 +3,18 @@ import { randomUUID } from 'expo-crypto';
 import { Pressable, ScrollView, Text, View } from 'react-native';
 import { api } from '../../../backend/convex/_generated/api';
 import type { Doc, Id } from '../../../backend/convex/_generated/dataModel';
-import { kindsFor, SKILL_LABELS, type JlptSkill } from '../../../shared/jlpt';
+import {
+  kindsFor,
+  paperTimingMode,
+  skillLabel,
+  type JlptSkill,
+} from '../../../shared/jlpt';
 import { useMutation, useQuery } from '../offline/hooks';
-import { jlptLevels } from '../alphabet/form';
+import {
+  getContentLanguage,
+  getStudyLanguage,
+} from '../../../shared/languages';
+import { useStudyLanguage } from '../languages/context';
 import {
   Action,
   Choice,
@@ -63,12 +72,15 @@ function PaperEditor({
   onSaved: (id: Id<'jlptPapers'>) => void;
   onCancel: () => void;
 }) {
+  const { language: selectedLanguage } = useStudyLanguage();
   const [initialPaper] = useState(paper);
   const [draft, setDraft] = useState<PaperDraft>(() =>
     initialPaper
       ? {
           title: initialPaper.title,
+          language: initialPaper.language,
           level: initialPaper.level,
+          timingMode: paperTimingMode(initialPaper),
           description: initialPaper.description,
           source: initialPaper.source,
           questions: initialPaper.questions.map((question) => ({
@@ -76,9 +88,13 @@ function PaperEditor({
             choices: [...question.choices],
           })),
         }
-      : emptyPaper(),
+      : emptyPaper(selectedLanguage),
   );
-  const [skill, setSkill] = useState<JlptSkill>('vocabulary');
+  const language = getContentLanguage(draft);
+  const english = language === 'en';
+  const [skill, setSkill] = useState<JlptSkill>(
+    english ? 'reading' : 'vocabulary',
+  );
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const questions = draft.questions.filter(
     (question) => question.skill === skill,
@@ -110,21 +126,24 @@ function PaperEditor({
           {paper ? 'Editar simulado' : 'Criar simulado'}
         </Text>
         <Text style={styles.intro}>
-          Monte as quatro áreas. O tempo de cada bloco acompanha o nível
-          escolhido.
+          {english
+            ? 'Prepare questões objetivas de Reading e Listening com referência no TOEFL. Vocabulário e gramática são opcionais. Este treino não avalia Speaking nem Writing.'
+            : 'Monte as quatro áreas e escolha se quer treinar com ou sem limite de tempo.'}
         </Text>
       </View>
       <Field
         label="Nome do simulado"
         value={draft.title}
-        placeholder="Minha preparação N5"
+        placeholder={english ? 'Minha preparação TOEFL' : 'Minha preparação N5'}
         editable={!command.busy}
         onChangeText={(title) => setDraft((value) => ({ ...value, title }))}
       />
       <View style={ui.field}>
-        <Text style={ui.label}>Nível JLPT</Text>
+        <Text style={ui.label}>
+          {english ? 'Faixa de referência TOEFL (1–6)' : 'Nível JLPT'}
+        </Text>
         <View style={ui.row}>
-          {jlptLevels.map((level) => (
+          {getStudyLanguage(language).levels.map((level) => (
             <Choice
               key={level}
               label={level}
@@ -138,6 +157,40 @@ function PaperEditor({
           Ao mudar de nível, os tipos de questão são ajustados para os formatos
           disponíveis nesse nível.
         </Text>
+      </View>
+      <View style={ui.field}>
+        <Text style={ui.label}>Tempo para responder</Text>
+        <View style={ui.row}>
+          <Choice
+            label="Sem limite de tempo"
+            selected={draft.timingMode === 'untimed'}
+            disabled={command.busy}
+            onPress={() =>
+              setDraft((value) => ({ ...value, timingMode: 'untimed' }))
+            }
+          />
+          {!english && (
+            <Choice
+              label="Com tempo do JLPT"
+              selected={draft.timingMode === 'jlpt'}
+              disabled={command.busy}
+              onPress={() =>
+                setDraft((value) => ({ ...value, timingMode: 'jlpt' }))
+              }
+            />
+          )}
+        </View>
+        <Text style={ui.note}>
+          {draft.timingMode === 'untimed'
+            ? 'Responda no seu ritmo e entregue quando terminar.'
+            : 'Cada bloco tem o tempo do nível escolhido. O cronômetro continua ao sair do app.'}
+        </Text>
+        {paper && (
+          <Text style={ui.note}>
+            A mudança vale para novas tentativas. As já iniciadas mantêm seu
+            tempo original.
+          </Text>
+        )}
       </View>
       <Field
         label="Descrição (opcional)"
@@ -163,7 +216,7 @@ function PaperEditor({
         {skills.map((area) => (
           <Choice
             key={area}
-            label={`${SKILL_LABELS[area]} · ${draft.questions.filter((item) => item.skill === area).length}`}
+            label={`${skillLabel(area, language)} · ${draft.questions.filter((item) => item.skill === area).length}`}
             selected={area === skill}
             disabled={command.busy}
             onPress={() => {
@@ -178,7 +231,7 @@ function PaperEditor({
           <Pressable
             key={item.id}
             accessibilityRole="button"
-            accessibilityLabel={`Editar questão ${index + 1} de ${SKILL_LABELS[skill]}`}
+            accessibilityLabel={`Editar questão ${index + 1} de ${skillLabel(skill, language)}`}
             accessibilityState={{ selected: item.id === question?.id }}
             onPress={() => setSelectedId(item.id)}
             style={[
@@ -192,12 +245,14 @@ function PaperEditor({
       </ScrollView>
       {!question ? (
         <Notice>
-          Adicione a primeira questão de {SKILL_LABELS[skill].toLowerCase()}.
+          Adicione a primeira questão de{' '}
+          {skillLabel(skill, language).toLowerCase()}.
         </Notice>
       ) : (
         <View style={styles.card}>
           <Text accessibilityRole="header" style={styles.cardTitle}>
-            {SKILL_LABELS[skill]} · questão {questions.indexOf(question) + 1}
+            {skillLabel(skill, language)} · questão{' '}
+            {questions.indexOf(question) + 1}
           </Text>
           <Text style={ui.note}>Ordem dentro desta área</Text>
           <View style={styles.row}>
@@ -343,13 +398,14 @@ function PaperEditor({
       )}
       <Action
         secondary
-        label={`Adicionar questão de ${SKILL_LABELS[skill].toLowerCase()}`}
+        label={`Adicionar questão de ${skillLabel(skill, language).toLowerCase()}`}
         disabled={command.busy || draft.questions.length >= 200}
         onPress={addQuestion}
       />
       <Text style={ui.note}>
-        Você pode salvar a prova enquanto a prepara. Para iniciar, ela precisa
-        de vocabulário, gramática, leitura e escuta, com áudio disponível.
+        {english
+          ? 'Você pode salvar enquanto prepara. Para iniciar, inclua Reading e Listening com áudio disponível. O resultado mostra apenas acertos neste treino.'
+          : 'Você pode salvar a prova enquanto a prepara. Para iniciar, ela precisa de vocabulário, gramática, leitura e escuta, com áudio disponível.'}
       </Text>
       {command.error && <Notice error>{command.error}</Notice>}
       <Action

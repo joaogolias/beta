@@ -1,3 +1,9 @@
+import {
+  getContentLanguage,
+  getStudyLanguage,
+  type ProficiencyLevel,
+  type StudyLanguage,
+} from '../../../shared/languages';
 import type {
   VocabularyContent,
   VocabularyPatch,
@@ -6,11 +12,7 @@ import {
   formatVocabularyFaces,
   isKanaReading,
 } from '../../../shared/vocabulary';
-import {
-  jlptLevels,
-  type ExampleDraft,
-  type JlptLevel,
-} from '../alphabet/form';
+import { type ExampleDraft } from '../alphabet/form';
 
 export type VocabularyDraft = {
   expression: string;
@@ -18,7 +20,7 @@ export type VocabularyDraft = {
   readingOmitted: boolean;
   portuguese: string;
   english: string;
-  levels: JlptLevel[];
+  levels: ProficiencyLevel[];
   examples: ExampleDraft[];
 };
 
@@ -53,9 +55,12 @@ export function draftFromCard(card: VocabularyContent): VocabularyDraft {
     readingOmitted: card.readingOmitted === true,
     portuguese: card.translations.pt?.join('; ') ?? '',
     english: card.translations.en?.join('; ') ?? '',
-    levels: jlptLevels.filter((level) =>
+    levels: getStudyLanguage(getContentLanguage(card)).levels.filter((level) =>
       card.classifications.some(
-        (item) => item.scheme === 'jlpt' && item.level === level,
+        (item) =>
+          item.scheme ===
+            getStudyLanguage(getContentLanguage(card)).classificationScheme &&
+          item.level === level,
       ),
     ),
     examples: card.examples.map((example) => ({
@@ -87,8 +92,10 @@ export function translationsFromDraft(
 export function suggestedFaces(
   draft: VocabularyDraft,
   original?: VocabularyContent,
+  language: StudyLanguage = 'ja',
 ) {
   return formatVocabularyFaces({
+    language: original?.language ?? language,
     expression: draft.expression.trim(),
     reading: draft.readingOmitted ? '' : draft.reading.trim(),
     readingOmitted: draft.readingOmitted,
@@ -104,10 +111,15 @@ export function suggestedFaces(
 export function contentFromDraft(
   draft: VocabularyDraft,
   original?: VocabularyContent,
+  language: StudyLanguage = 'ja',
 ): VocabularyContent {
+  const definition = getStudyLanguage(
+    original ? getContentLanguage(original) : language,
+  );
   if (!draft.expression.trim())
     throw new Error('Informe a palavra ou expressão.');
   if (
+    definition.id === 'ja' &&
     !draft.readingOmitted &&
     (!draft.reading.trim() || !isKanaReading(draft.reading))
   )
@@ -115,23 +127,35 @@ export function contentFromDraft(
   const translations = translationsFromDraft(draft, original);
   if (!translations.pt?.length && !translations.en?.length)
     throw new Error('Informe pelo menos uma tradução em português ou inglês.');
-  if (!draft.levels.length)
-    throw new Error('Selecione pelo menos um nível JLPT.');
+  if (
+    !draft.levels.length ||
+    draft.levels.some(
+      (level) => !(definition.levels as readonly string[]).includes(level),
+    )
+  )
+    throw new Error(
+      `Selecione pelo menos um nível ${definition.classificationScheme.toUpperCase()}.`,
+    );
   if (draft.examples.some((example) => !example.text.trim()))
     throw new Error(
       'Preencha o texto de cada exemplo ou remova o exemplo vazio.',
     );
   return {
-    language: original?.language ?? 'ja',
+    language: original?.language ?? definition.id,
     expression: draft.expression.trim(),
     reading: draft.readingOmitted ? '' : draft.reading.trim(),
-    readingOmitted: draft.readingOmitted,
+    readingOmitted:
+      draft.readingOmitted || (definition.id !== 'ja' && !draft.reading.trim()),
     // Empty arrays are intentional on update: clearing one language must remove it.
     translations: { pt: translations.pt ?? [], en: translations.en ?? [] },
     classifications: [
-      ...draft.levels.map((level) => ({ scheme: 'jlpt', level })),
-      ...(original?.classifications.filter((item) => item.scheme !== 'jlpt') ??
-        []),
+      ...draft.levels.map((level) => ({
+        scheme: definition.classificationScheme,
+        level,
+      })),
+      ...(original?.classifications.filter(
+        (item) => item.scheme !== definition.classificationScheme,
+      ) ?? []),
     ],
     examples: draft.examples.map((example) => ({
       text: example.text.trim(),
@@ -139,6 +163,7 @@ export function contentFromDraft(
       ...(example.meaning.trim() ? { meaning: example.meaning.trim() } : {}),
     })),
     ...formatVocabularyFaces({
+      language: original?.language ?? definition.id,
       expression: draft.expression.trim(),
       reading: draft.readingOmitted ? '' : draft.reading.trim(),
       readingOmitted: draft.readingOmitted,
