@@ -1,3 +1,7 @@
+import {
+  sameStudyContext,
+  validateLanguagePreferences,
+} from '../../shared/languages';
 import { getDocumentSize, v } from 'convex/values';
 import { paginationOptsValidator } from 'convex/server';
 import {
@@ -275,12 +279,14 @@ async function startStudy(
     command.queue.length + 1
   )
     fail('VALIDATION', 'Identificadores locais repetidos na sessão.');
-  const active = await ctx.db
-    .query('studySessions')
-    .withIndex('by_ownerId_and_status', (q) =>
-      q.eq('ownerId', ownerId).eq('status', 'active'),
-    )
-    .unique();
+  const active = (
+    await ctx.db
+      .query('studySessions')
+      .withIndex('by_ownerId_and_status', (q) =>
+        q.eq('ownerId', ownerId).eq('status', 'active'),
+      )
+      .collect()
+  ).find((session) => sameStudyContext(session, command));
   if (active && !command.force && (!quest || active.questId === quest._id))
     fail(
       'CONFLICT',
@@ -413,6 +419,11 @@ async function applyCommand(
   ownerId: Id<'users'>,
   command: OfflineCommand,
 ): Promise<OfflineResult> {
+  if (command.type === 'languages.set') {
+    const preferences = validateLanguagePreferences(command);
+    await ctx.db.patch('users', ownerId, preferences);
+    return { mappings: [] };
+  }
   if (
     command.type === 'story.progress' ||
     command.type === 'story.answer' ||
@@ -595,7 +606,13 @@ async function applyJlpt(
     localReference(command.localId);
     if (await alias(ctx, ownerId, command.localId))
       fail('CONFLICT', 'Este simulado local já foi sincronizado.');
-    const paper = await jlpt.createForOwner(ctx, ownerId, command.paper);
+    // Commands queued by older apps omit timingMode and were practiced with JLPT timers.
+    const paper = await jlpt.createForOwner(ctx, ownerId, {
+      ...command.paper,
+      timingMode:
+        command.paper.timingMode ??
+        (command.paper.language === 'en' ? 'untimed' : 'jlpt'),
+    });
     return {
       paper,
       mappings: [await addAlias(ctx, ownerId, command.localId, paper._id)],
@@ -787,9 +804,9 @@ export const state = query({
       .withIndex('by_ownerId_and_status', (q) =>
         q.eq('ownerId', ownerId).eq('status', 'active'),
       )
-      .unique();
+      .collect();
     const session =
-      active ??
+      active[0] ??
       (await ctx.db
         .query('studySessions')
         .withIndex('by_ownerId_and_status', (q) =>
@@ -797,23 +814,44 @@ export const state = query({
         )
         .order('desc')
         .first());
-    const presentations = session
-      ? await readWithinBudget(
+    const sessions = active.length ? active : session ? [session] : [];
+    const presentations: Doc<'studyPresentations'>[] = [];
+    const sessionBudget = new ReadBudget(
+      SESSION_READ_BYTES,
+      sessions.length === 1
+        ? 'Esta sessão antiga é grande demais para baixar de uma vez. Encerre a sessão e inicie outra com menos cards.'
+        : 'As sessões ativas excedem o limite de download. Encerre algumas sessões antes de sincronizar.',
+    );
+    for (const savedSession of sessions)
+      presentations.push(
+        ...(await readWithinBudget(
           ctx.db
             .query('studyPresentations')
             .withIndex('by_sessionId_and_position', (q) =>
-              q.eq('sessionId', session._id),
+              q.eq('sessionId', savedSession._id),
             ),
           100,
-          new ReadBudget(
-            SESSION_READ_BYTES,
-            'Esta sessão antiga é grande demais para baixar de uma vez. Encerre a sessão e inicie outra com menos cards.',
-          ),
-        )
-      : [];
+          sessionBudget,
+        )),
+      );
     const quests = await snapshotPageForOwner(ctx, ownerId);
+    const activeJlptAttempts = await readWithinBudget(
+      ctx.db
+        .query('jlptAttempts')
+        .withIndex('by_ownerId_and_status', (q) =>
+          q.eq('ownerId', ownerId).eq('status', 'active'),
+        ),
+      201,
+      new ReadBudget(
+        PAGE_READ_BYTES,
+        'Os simulados ativos excedem o limite de download. Finalize algumas provas antes de sincronizar.',
+      ),
+    );
+    if (activeJlptAttempts.length > 200)
+      fail('VALIDATION', 'Finalize alguns simulados antes de sincronizar.');
     return {
       owner,
+      activeJlptAttempts,
       quests: quests.quests,
       questsHasMoreHistory: quests.hasMoreHistory,
       stats: stats.slice(0, 1000),
@@ -822,6 +860,7 @@ export const state = query({
       attemptsTruncated,
       totals,
       session,
+      sessions,
       presentations,
     };
   },

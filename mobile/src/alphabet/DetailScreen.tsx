@@ -9,6 +9,10 @@ import { Text, View } from 'react-native';
 import { api } from '../../../backend/convex/_generated/api';
 import type { Doc, Id } from '../../../backend/convex/_generated/dataModel';
 import { kanjiDataFromCard, rates } from './form';
+import {
+  getContentLanguage,
+  getStudyLanguage,
+} from '../../../shared/languages';
 import { GrammarContentView } from '../grammar/ui';
 import { ExamContentView } from '../exams/ui';
 import {
@@ -71,20 +75,22 @@ export function DetailScreen({
   const archive = useMutation(api.alphabet.archive);
   const restore = useMutation(api.alphabet.restore);
   const command = useCommand();
-  if (card === undefined) return <Loading label="Abrindo o kanji…" />;
+  if (card === undefined) return <Loading label="Abrindo o card…" />;
   if (!card)
     return (
       <Notice error>Este card não está disponível na sua biblioteca.</Notice>
     );
   const kanji = kanjiDataFromCard(card);
+  const definition = getStudyLanguage(getContentLanguage(card));
+  const kind = kanji ? 'kanji' : 'caractere';
   return (
     <Panel title={card.symbol} detail={card.meanings.join(' · ')}>
       <Text style={ui.note}>
         {card.classifications
-          .filter((item) => item.scheme === 'jlpt')
+          .filter((item) => item.scheme === definition.classificationScheme)
           .map((item) => item.level)
           .join(' · ')}{' '}
-        · Japonês · Kanji
+        · {definition.name} · {kanji ? 'Kanji' : 'Escrita'}
       </Text>
       {card.archived && (
         <Notice>
@@ -113,10 +119,14 @@ export function DetailScreen({
           <Detail label="Verso do card" value={card.back} />
         </>
       )}
-      <Action label="Editar kanji" onPress={onEdit} disabled={command.busy} />
+      <Action
+        label={`Editar ${kind}`}
+        onPress={onEdit}
+        disabled={command.busy}
+      />
       <Action
         secondary
-        label={card.archived ? 'Restaurar kanji' : 'Arquivar kanji'}
+        label={`${card.archived ? 'Restaurar' : 'Arquivar'} ${kind}`}
         busy={command.busy}
         onPress={() => {
           void command.run(async () => {

@@ -1,8 +1,8 @@
 # Uso offline e sincronização
 
-O modo offline permite consultar e estudar **kanji, vocabulário e gramática já baixados**. BAB-14 mantém frente/verso, três avaliações, fila e conteúdo congelados, retomada, correção com **Voltar**, histórico e progresso por categoria/nível. O módulo **Shiken** do BAB-15 usa a mesma fila para tentativas, mas mantém provas de múltipla escolha, alternativas, cronômetros e histórico próprios. Seus resultados não entram no Benkyou. Áudio e imagens devem ser preparados antes de iniciar a prova.
+Quests, flashcards, simulados e histórias já baixados abrem direto do aparelho, com ou sem internet. BAB-14 mantém frente/verso, três avaliações, fila e conteúdo congelados, retomada, correção com **Voltar**, histórico e progresso por categoria/nível. O módulo **Shiken** do BAB-15 usa a mesma fila para tentativas, mas mantém provas de múltipla escolha, alternativas, cronômetros e histórico próprios. Seus resultados não entram no Benkyou. Áudio e imagens devem ser preparados antes de iniciar a prova.
 
-Cadastrar, editar, arquivar e restaurar cards ou provas exige conexão e modo online. Essas alterações são confirmadas diretamente pelo servidor; somente o estudo cria novas operações locais pendentes. Filas de versões anteriores que contêm alterações de biblioteca continuam válidas e são enviadas antes de uma nova edição online, sem descarte automático. A resposta confirmada do servidor atualiza diretamente o item no cache; salvar um card ou prova não dispara um novo download de todos os catálogos.
+Cadastrar, editar, arquivar e restaurar cards ou provas exige conexão. Essas alterações são confirmadas diretamente pelo servidor; somente o estudo cria novas operações locais pendentes. Filas de versões anteriores que contêm alterações de biblioteca continuam válidas e são enviadas antes de uma nova edição online, sem descarte automático. A resposta confirmada do servidor atualiza diretamente o item no cache; salvar um card ou prova não dispara um novo download de todos os catálogos.
 
 ## Preparação e acesso
 
@@ -14,9 +14,9 @@ Os dados locais ficam separados por URL do ambiente Convex e usuário Clerk. Tro
 
 O app salva biblioteca, sessões, estatísticas, histórico recente e fila de operações no armazenamento SQLite do Android. Cada gravação substitui o estado confirmado e a fila juntos. A interface só confirma uma alteração ou avança o card depois dessa gravação; falha de armazenamento mantém a ação disponível para tentar novamente.
 
-A perda confirmada de internet abre um convite para continuar offline. Aceitar salva essa escolha por conta no aparelho. Recusar encerra a observação automática de internet até reiniciar o processo do app; a engrenagem ao lado de sair continua permitindo ativar o modo manualmente. Uma desconexão apenas do servidor, sem perda de internet, não dispara o convite.
+O estudo usa o mesmo caminho com ou sem rede. Abrir ou retomar uma quest, revelar um card e responder usam o conteúdo local. O app registra uma nova sessão para poder retomar a mesma sequência. Reabrir a sessão em andamento reutiliza esse registro.
 
-No modo online, as respostas de exercícios e provas são salvas no aparelho e enviadas em ordem quando há autenticação Convex e conexão. O envio da fila reconcilia as confirmações sem baixar os catálogos novamente; a reconexão pode retomar pendências de estudo. Não há atualização periódica dos catálogos enquanto o usuário navega. No modo offline, o envio automático fica suspenso mesmo quando a internet volta ou o app é reaberto. Para sair, o usuário escolhe **Sincronizar e voltar online** nas configurações ou no modal do indicador: a fila é enviada e a biblioteca atualizada antes de confirmar a saída. Falha, conflito ou perda de conexão conserva o modo offline e as pendências. Um download que falha preserva a base local anterior.
+Quando há conexão e a conta está autenticada, o app envia as atividades em segundo plano. Se a internet cair, você pode continuar respondendo ou fechar o app e retomar mais tarde. A fila volta a ser enviada automaticamente quando a conexão retorna. Instalações antigas aproveitam a biblioteca e a fila existentes, inclusive se o modo offline manual estava ligado.
 
 Cada operação possui um identificador persistido. O servidor guarda seu conteúdo e resultado na mesma transação da alteração. Se a confirmação se perder, repetir o envio devolve o resultado anterior, sem duplicar cards ou respostas, inclusive depois de um **Voltar**. Identificadores locais são associados aos definitivos por usuário.
 
@@ -26,19 +26,22 @@ As respostas preservam o conteúdo e a data do estudo no aparelho. Uma edição 
 
 O indicador permanece no cabeçalho, fora da área de rolagem, com o mesmo tamanho em todos os estados: verde significa sincronizado; amarelo indica envio, atualização ou conexão pendente; vermelho indica erro ou conflito. Símbolos e rótulos acessíveis complementam as cores. Tocar abre os detalhes, a última sincronização e a ação manual para atualizar ou tentar novamente. Os conflitos continuam exigindo escolha e confirmação; o modal não abre sozinho.
 
-Os catálogos são atualizados na abertura e ao retornar ao app, ao entrar em segundo plano e por pedido explícito: puxar para baixo nas bibliotecas Kanji, Kotoba e Bunpou ou no catálogo Shiken, ou usar a ação do modal. A abertura e a saída não exibem banner nem bloqueiam os dados já salvos. O carregamento do gesto aparece apenas quando o próprio usuário puxa a lista, nunca por causa de uma atualização silenciosa. O gesto não é instalado nos exercícios, provas, formulários ou detalhes.
+Os catálogos são atualizados na abertura e ao retornar ao app, ao entrar em segundo plano e ao abrir as bibliotecas Kanji, Kotoba e Bunpou, Shiken, Quests, Monogatari, Benkyou, a seleção de Anki e Progresso. Cada entrada solicita uma atualização silenciosa; mudar busca, filtros ou a visualização de quests ativas/concluídas não inicia outra busca. Não há temporizador de atualização. Exercícios, provas em andamento, leitores, formulários e detalhes não pedem atualização ao abrir.
 
-Puxe a área da lista para baixo quando ela estiver no topo. O controle nativo compartilha a rolagem principal, inclusive em listas curtas ou vazias, sem criar outra rolagem vertical. Puxar no topo ou durante uma atualização não dispara a paginação; rolar até o fim continua carregando mais itens normalmente. O cabeçalho fixo e o modal de filtros ficam fora dessa área. É necessário estar conectado e com o modo offline desligado.
+Também é possível puxar para baixo nas bibliotecas e catálogos ou usar a ação do modal. As atualizações automáticas não exibem banner nem bloqueiam os dados já salvos. O carregamento do gesto aparece apenas quando o próprio usuário puxa a lista, nunca por causa de uma atualização silenciosa. O gesto não é instalado nos exercícios, provas, formulários ou detalhes.
 
-A atualização ao sair é de melhor esforço. O sistema pode suspender ou encerrar o processo antes de terminar; não há serviço garantido com o app encerrado. A próxima abertura tenta atualizar novamente. Pedidos simultâneos compartilham o trabalho em andamento, e gravações locais feitas durante o download não são substituídas por uma página antiga.
+Puxe a área da lista para baixo quando ela estiver no topo. O controle nativo compartilha a rolagem principal, inclusive em listas curtas ou vazias, sem criar outra rolagem vertical. Puxar no topo ou durante uma atualização não dispara a paginação; rolar até o fim continua carregando mais itens normalmente. O cabeçalho fixo e o modal de filtros ficam fora dessa área. O gesto de atualização requer conexão.
+
+A atualização ao sair é de melhor esforço. O sistema pode suspender ou encerrar o processo antes de terminar; não há serviço garantido com o app encerrado. A próxima abertura tenta atualizar novamente. Pedidos que chegam antes da consulta remota compartilham o download. Se uma nova entrada acontecer depois de iniciada essa consulta, o app faz mais uma atualização ao terminar, para não tratar um resultado antigo como conteúdo novo. Gravações locais feitas durante o download não são substituídas por uma página antiga.
+
+Se a conexão ou a autenticação ainda não estiver pronta, o pedido fica pendente e é atendido quando ambas estiverem disponíveis. Uma falha preserva os dados salvos e permite nova tentativa ao reconectar, reabrir uma tela ou atualizar manualmente.
 
 ## Conflitos
 
-Edições usam a versão e o estado de arquivo conhecidos pelo aparelho. Divergências, uma sessão ativa em outro dispositivo ou conteúdo inválido interrompem a fila e bloqueiam novas alterações; a consulta local continua disponível. Nada é descartado automaticamente.
+Ao encontrar versões incompatíveis entre aparelhos, o app guarda as atividades ligadas ao conflito para revisão. É possível continuar estudando o conteúdo baixado. O indicador do cabeçalho permite revisar a pendência.
 
-- **Usar alterações deste aparelho**, quando disponível, exige confirmação. Aplica os campos editados sobre o card remoto ou encerra a outra sessão ativa para receber a sessão local. As demais pendências continuam na fila.
-- **Usar versão da nuvem** exige confirmação para descartar **toda a fila ainda pendente neste aparelho**, incluindo cadastros, edições e respostas, e baixar a conta novamente. Operações já confirmadas no servidor permanecem.
-- Escolher a versão local não ignora proprietário nem validações. Uma sessão criada offline com um card que foi arquivado remotamente continua em conflito até esse card ser restaurado na nuvem; essa escolha não o restaura automaticamente.
+- **Usar alterações deste aparelho** está disponível para edições que admitem substituição. Em uma disputa de sessão, a confirmação encerra a sessão correspondente na nuvem para receber a local.
+- **Usar versão da nuvem** descarta, após confirmação, as alterações locais ligadas ao conflito escolhido. O app preserva as demais atividades da fila.
 
 ## Limites desta versão
 
@@ -46,8 +49,8 @@ Edições usam a versão e o estado de arquivo conhecidos pelo aparelho. Diverg�
 | --------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Biblioteca baixada    | Até 3.000 cards somando categorias, ativos e arquivados. Acima disso o download falha e preserva o cache anterior.                                                      |
 | Estatísticas baixadas | Até 1.000 cards com tentativas. Se houver mais, o app interrompe o download completo para não apresentar progresso parcial como completo.                               |
-| Fila pendente         | Até 2.000 operações, incluindo revelar, responder e voltar. Ao atingir o limite, é preciso sincronizar antes de alterar mais dados.                                     |
-| Estudo                | Até 100 cards por sessão e 1.000 candidatos após os filtros locais. O comando de sincronização aceita até 500 KB; sessões com textos extensos podem exigir menos cards. |
+| Fila pendente         | As ações ficam no aparelho até a confirmação do servidor. O espaço disponível no aparelho limita o armazenamento.                                                       |
+| Estudo                | Até 100 cards por sessão e 1.000 candidatos após os filtros locais. O comando de sincronização aceita até 700 KB; sessões com textos extensos podem exigir menos cards. |
 | Histórico offline     | As 100 tentativas mais recentes da conta baixadas, mais as respostas locais ainda presentes no cache/fila. Não corresponde a 100 por card.                              |
 | Histórico online      | Consulta paginada completa por card quando autenticado, conectado e sem operações pendentes; não apaga o histórico mais antigo do servidor.                             |
 
@@ -58,13 +61,13 @@ Questões e histórico são baixados em páginas com orçamento de 2 MiB, manten
 ## Verificação no Android
 
 1. Instalar o APK, entrar com internet e aguardar o **indicador verde de sincronização** no topo. Conferir as três bibliotecas de cards, o catálogo Shiken e os totais de progresso.
-2. Ativar modo avião e aceitar o modo offline. Consultar e buscar cards. Confirmar que cadastrar, editar, arquivar e restaurar exige voltar ao modo online com internet.
+2. Ativar modo avião e abrir uma quest já baixada. Consultar e buscar cards. Confirmar que cadastrar, editar, arquivar e restaurar exige conexão.
 3. Iniciar estudo, revelar e usar as três avaliações. Voltar, corrigir uma resposta e conferir o progresso. Verificar também tentativas de Shiken com o conteúdo já baixado.
 4. Forçar o encerramento, reabrir ainda sem internet e conferir biblioteca, pendências, sessão, verso revelado e opção **Voltar**. Nenhuma ação já confirmada pela interface deve desaparecer.
-5. Reconectar com o app aberto e conferir que o modo offline e as pendências continuam. Escolher **Sincronizar e voltar online** na engrenagem, aguardar o **indicador verde de sincronização** no topo e conferir IDs, versões, datas, respostas e totais na conta; repetir a sincronização não pode duplicar registros. Recusar o convite em outra execução não deve exibi-lo novamente ao alternar conexão ou voltar do segundo plano.
+5. Reconectar com a quest aberta, continuar respondendo e conferir o envio automático. Interromper a conexão durante uma confirmação, reabrir o app e verificar se a conta recebeu cada resposta uma vez.
 6. Em outro dispositivo/cliente, editar o mesmo card ou iniciar outra sessão antes de reconectar o primeiro. Verificar as duas confirmações de conflito, cancelar sem perda e testar cada resolução com dados descartáveis.
 7. Testar saída com pendências e troca de conta: a outra conta não pode receber dados ou operações anteriores. Voltar à conta original deve conservar sua fila.
-8. Alterar um catálogo em outro cliente enquanto o app está aberto. Conferir que navegar ou aguardar não inicia um download; puxar a lista ou sair e retornar deve atualizar. Durante estudo e prova, salvar respostas não deve baixar catálogos nem empurrar o conteúdo. Tocar no indicador deve mostrar os detalhes e permitir tentar novamente após falha.
+8. Criar uma quest ou alterar um catálogo em outro cliente enquanto o app está aberto. Entrar na lista correspondente ou sair e retornar ao app deve buscar a novidade sem puxar a tela. Repetir com a conexão indisponível na abertura e restaurá-la depois. Conferir que aguardar, buscar e mudar filtros ou a aba Ativas/Concluídas não inicia novos downloads. Durante estudo e prova, salvar respostas não deve baixar catálogos nem empurrar o conteúdo. O gesto manual continua disponível e o indicador permite tentar novamente após falha.
 
 Os testes automatizados cobrem persistência simulada, reinício do motor local, isolamento entre contas, falhas de gravação, conflitos e integração do motor com Convex. O cenário integrado inclui criar/editar, pular um card arquivado, responder, voltar, corrigir, perder a confirmação do servidor e reiniciar antes do reenvio. Testes e prévia de navegador não substituem a verificação física, especialmente conflitos entre aparelhos e reprodução das mídias de um simulado completo.
 

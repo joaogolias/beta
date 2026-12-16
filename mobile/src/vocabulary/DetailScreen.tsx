@@ -1,3 +1,7 @@
+import {
+  getContentLanguage,
+  getStudyLanguage,
+} from '../../../shared/languages';
 import { useMutation, useQuery } from '../offline/hooks';
 import { Text, View } from 'react-native';
 import { api } from '../../../backend/convex/_generated/api';
@@ -27,10 +31,14 @@ export function VocabularyDetailScreen({
     <Panel title={card.expression} detail={card.reading || 'Vocabulário'}>
       <Text style={ui.note}>
         {card.classifications
-          .filter((item) => item.scheme === 'jlpt')
+          .filter(
+            (item) =>
+              item.scheme ===
+              getStudyLanguage(getContentLanguage(card)).classificationScheme,
+          )
           .map((item) => item.level)
           .join(' · ')}{' '}
-        · Japonês · Vocabulário
+        · {getStudyLanguage(getContentLanguage(card)).name} · Vocabulário
       </Text>
       {card.archived && (
         <Notice>

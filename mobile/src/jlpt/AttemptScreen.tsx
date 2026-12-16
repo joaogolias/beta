@@ -6,11 +6,15 @@ import type { Doc, Id } from '../../../backend/convex/_generated/dataModel';
 import {
   blocksForLevel,
   JLPT_SKILLS,
-  SKILL_LABELS,
+  skillLabel,
   summarizeAttempt,
   type JlptQuestion,
   type JlptSkill,
 } from '../../../shared/jlpt';
+import {
+  getContentLanguage,
+  getStudyLanguage,
+} from '../../../shared/languages';
 import { useMutation, useQuery } from '../offline/hooks';
 import {
   Action,
@@ -83,10 +87,12 @@ function ActiveAttempt({
     advance = useMutation(api.jlpt.advance),
     finish = useMutation(api.jlpt.finish);
   const command = useCommand();
+  const language = getContentLanguage(attempt.snapshot);
   useEffect(() => {
+    if (attempt.blockDeadlineAt === undefined) return;
     const timer = setInterval(() => setNow(Date.now()), 1000);
     return () => clearInterval(timer);
-  }, []);
+  }, [attempt.blockDeadlineAt]);
   const blocks = blocksForLevel(attempt.snapshot.level),
     block = blocks[attempt.blockIndex];
   const questions = attempt.snapshot.questions.filter((question) =>
@@ -106,7 +112,8 @@ function ActiveAttempt({
   const response = attempt.answers.find(
     (item) => item.questionId === selected.id,
   );
-  const expired = now >= attempt.blockDeadlineAt;
+  const timed = attempt.blockDeadlineAt !== undefined;
+  const expired = timed && now >= attempt.blockDeadlineAt!;
   const disabled = expired || command.busy;
   const unanswered = questions.filter(
     (question) =>
@@ -138,11 +145,7 @@ function ActiveAttempt({
     <View style={styles.screen}>
       <Pressable
         accessibilityRole="button"
-        accessibilityLabel={
-          questTitle
-            ? 'Voltar às quests, mantendo o cronômetro'
-            : 'Voltar aos simulados, mantendo o cronômetro'
-        }
+        accessibilityLabel={`${questTitle ? 'Voltar às quests' : 'Voltar aos simulados'}, ${timed ? 'mantendo o cronômetro' : 'salvando o progresso'}`}
         onPress={onHome}
         style={styles.outlineButton}
       >
@@ -157,7 +160,11 @@ function ActiveAttempt({
       )}
       <View
         style={styles.timer}
-        accessibilityLabel={`${expired ? 'Tempo encerrado' : 'Tempo restante'}: ${clockText(attempt.blockDeadlineAt, now)}`}
+        accessibilityLabel={
+          timed
+            ? `${expired ? 'Tempo encerrado' : 'Tempo restante'}: ${clockText(attempt.blockDeadlineAt!, now)}`
+            : 'Simulado sem limite de tempo'
+        }
       >
         <View style={styles.flex}>
           <Text style={styles.heroCopy}>
@@ -166,12 +173,16 @@ function ActiveAttempt({
           </Text>
           <Text style={styles.white}>{block.title}</Text>
           <Text style={styles.timerCaption}>
-            O tempo continua mesmo ao sair.
+            {timed
+              ? 'O tempo continua mesmo ao sair.'
+              : 'Sem limite de tempo. Continue no seu ritmo.'}
           </Text>
         </View>
-        <Text style={styles.timerNumber}>
-          {clockText(attempt.blockDeadlineAt, now)}
-        </Text>
+        {timed && (
+          <Text style={styles.timerNumber}>
+            {clockText(attempt.blockDeadlineAt!, now)}
+          </Text>
+        )}
       </View>
       {expired && (
         <Notice>
@@ -212,7 +223,10 @@ function ActiveAttempt({
       </View>
       <View style={styles.card} key={selected.id}>
         <View style={styles.row}>
-          <Text style={styles.eyebrow}>{SKILL_LABELS[selected.skill]}</Text>
+          <Text style={styles.eyebrow}>
+            {getStudyLanguage(language).name} ·{' '}
+            {skillLabel(selected.skill, language)}
+          </Text>
           <Text style={styles.meta}>
             QUESTÃO {index + 1}/{questions.length}
           </Text>
@@ -338,7 +352,7 @@ function ActiveAttempt({
             <Text style={ui.body}>
               {confirm === 'finish' || lastBlock
                 ? 'A entrega encerra a tentativa. Questões sem resposta contam como não respondidas e não somam acertos.'
-                : `O bloco atual será encerrado e você não poderá voltar a ele. O próximo bloco terá ${blocks[attempt.blockIndex + 1].minutes} minutos, contados a partir da confirmação.`}
+                : `O bloco atual será encerrado e você não poderá voltar a ele. ${timed ? `O próximo bloco terá ${blocks[attempt.blockIndex + 1].minutes} minutos, contados a partir da confirmação.` : 'O próximo bloco também não terá limite de tempo.'}`}
             </Text>
             {command.error && <Notice error>{command.error}</Notice>}
             <Action
@@ -425,6 +439,7 @@ function AttemptResult({
   const [skill, setSkill] = useState<JlptSkill | 'all'>('all');
   const [expanded, setExpanded] = useState<string | null>(null);
   const result = summarizeAttempt(attempt);
+  const language = getContentLanguage(attempt.snapshot);
   if (!result) return null;
   const questions = attempt.snapshot.questions.filter(
     (question) => skill === 'all' || question.skill === skill,
@@ -453,8 +468,9 @@ function AttemptResult({
           {result.incorrect} incorretas · {result.unanswered} sem resposta
         </Text>
         <Text style={ui.note}>
-          Este é o resultado do seu material de treino. Ele não corresponde à
-          pontuação oficial de 0 a 180 e não determina aprovação no JLPT.
+          {language === 'en'
+            ? 'Este treino mostra acertos de questões objetivas. Não avalia Speaking e Writing e não corresponde à nota oficial TOEFL de 1 a 6.'
+            : 'Este é o resultado do seu material de treino. Ele não corresponde à pontuação oficial de 0 a 180 e não determina aprovação no JLPT.'}
         </Text>
       </View>
       <Text accessibilityRole="header" style={styles.sectionTitle}>
@@ -462,7 +478,9 @@ function AttemptResult({
       </Text>
       {result.bySkill.map((area) => (
         <View key={area.skill} style={styles.card}>
-          <Text style={styles.cardTitle}>{SKILL_LABELS[area.skill]}</Text>
+          <Text style={styles.cardTitle}>
+            {skillLabel(area.skill, language)}
+          </Text>
           <Text style={ui.body}>
             {area.correct}/{area.total} acertos ·{' '}
             {area.percentage === null
@@ -486,7 +504,7 @@ function AttemptResult({
         {JLPT_SKILLS.map((area) => (
           <Choice
             key={area}
-            label={SKILL_LABELS[area]}
+            label={skillLabel(area, language)}
             selected={skill === area}
             onPress={() => setSkill(area)}
           />
@@ -518,7 +536,7 @@ function AttemptResult({
                     : '× Resposta incorreta'}
               </Text>
               <Text style={styles.meta}>
-                {SKILL_LABELS[question.skill]} ·{' '}
+                {skillLabel(question.skill, language)} ·{' '}
                 {expanded === question.id
                   ? 'fechar revisão −'
                   : 'conferir explicação +'}

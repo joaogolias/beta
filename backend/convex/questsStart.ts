@@ -2,7 +2,7 @@ import { getDocumentSize } from 'convex/values';
 import type { MutationCtx } from './_generated/server';
 import type { Doc, Id } from './_generated/dataModel';
 import { fail } from './alphabetDomain';
-import { createQuestSessionForOwner, finishForOwner } from './study';
+import { createQuestSessionForOwner } from './study';
 import { studySnapshot } from './studyCards';
 import {
   activeForOwner,
@@ -43,7 +43,8 @@ export async function startForOwner(
     .withIndex('by_ownerId_and_status', (q) =>
       q.eq('ownerId', ownerId).eq('status', 'active'),
     )
-    .unique();
+    .filter((q) => q.eq(q.field('questId'), id))
+    .first();
   if (active?.questId === id) return { kind: 'study', sessionId: active._id };
   const snapshot = questSnapshot(quest);
   const remaining = remainingQuestCardIds(snapshot);
@@ -68,7 +69,6 @@ export async function startForOwner(
       bytes += size;
       queue.push({ cardId: card._id, snapshot: frozen });
     }
-    if (active) await finishForOwner(ctx, ownerId, { sessionId: active._id });
     const created = await createQuestSessionForOwner(
       ctx,
       ownerId,
@@ -78,15 +78,10 @@ export async function startForOwner(
     );
     return { kind: 'study', sessionId: created.session._id };
   }
-  const attempt = await activeForOwner(ctx, ownerId);
+  const attempt = await activeForOwner(ctx, ownerId, undefined, id);
   if (attempt?.questId === id)
     return { kind: 'shiken', attemptId: attempt._id };
   const next = remainingQuestPaperIds(snapshot)[0];
-  if (attempt && next)
-    fail(
-      'CONFLICT',
-      'Há outro simulado em andamento. Retome e finalize essa tentativa antes de começar esta quest.',
-    );
   const paperId = next ? ctx.db.normalizeId('jlptPapers', next) : null;
   if (next) {
     if (!paperId)

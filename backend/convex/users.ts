@@ -1,6 +1,19 @@
 import { ConvexError } from 'convex/values';
 import { mutation, query } from './_generated/server';
 import type { MutationCtx, QueryCtx } from './_generated/server';
+import { languagePreferenceFields } from './languageValidators';
+import { validateLanguagePreferences } from '../../shared/languages';
+import { requireOwner } from './alphabetDomain';
+
+export const setLanguages = mutation({
+  args: languagePreferenceFields,
+  handler: async (ctx, args) => {
+    const ownerId = await requireOwner(ctx);
+    const preferences = validateLanguagePreferences(args);
+    await ctx.db.patch('users', ownerId, preferences);
+    return preferences;
+  },
+});
 
 async function requireIdentity(ctx: QueryCtx | MutationCtx) {
   const identity = await ctx.auth.getUserIdentity();

@@ -5,6 +5,7 @@ import { requireOwner } from './alphabetDomain';
 import {
   storyCreateFields,
   storyLevelValidator,
+  storyLanguageValidator,
   storyStatusValidator,
   storyUpdateFields,
 } from './storiesValidators';
@@ -33,6 +34,7 @@ export const get = query({
 export const list = query({
   args: {
     paginationOpts: paginationOptsValidator,
+    language: v.optional(storyLanguageValidator),
     level: v.optional(storyLevelValidator),
     status: v.optional(v.union(v.literal('all'), storyStatusValidator)),
     archived: v.optional(v.boolean()),

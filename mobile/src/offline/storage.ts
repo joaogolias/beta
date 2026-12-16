@@ -49,15 +49,3 @@ export async function getCachedProfile(
 ): Promise<CachedProfile | null> {
   return (await persistence(accountKey).read())?.base.profile ?? null;
 }
-
-export function offlinePreference(accountKey: string) {
-  const key = `beta:offline-mode:v1:${encodeURIComponent(accountKey)}`;
-  return {
-    async read() {
-      return (await Storage.getItem(key)) === 'offline';
-    },
-    async write(offline: boolean) {
-      await Storage.setItem(key, offline ? 'offline' : 'online');
-    },
-  };
-}

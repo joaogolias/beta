@@ -40,6 +40,7 @@ import { getCachedProfile } from './src/offline/storage';
 import { useOfflineStatus } from './src/offline/hooks';
 import { palette } from './src/theme';
 import { StreakProvider } from './src/streak/Provider';
+import { LanguageProvider } from './src/languages/LanguageProvider';
 import {
   AppEnvironment,
   EnvironmentFrame,
@@ -195,17 +196,15 @@ function ProfileGate({
         name={name}
         environment={environment}
         profile={profile}
-        onlineAuthenticated={
-          isAuthenticated && provisioning === 'ready' && Boolean(user)
-        }
+        onlineAuthenticated={isAuthenticated && Boolean(user)}
       >
         <StreakProvider
           accountKey={accountKey}
-          onlineAuthenticated={
-            isAuthenticated && provisioning === 'ready' && Boolean(user)
-          }
+          onlineAuthenticated={isAuthenticated && Boolean(user)}
         >
-          <StudyHome name={name} />
+          <LanguageProvider>
+            <StudyHome name={name} />
+          </LanguageProvider>
         </StreakProvider>
       </OfflineProvider>
     );
@@ -322,9 +321,8 @@ function SignOutControl({ pendingChanges = 0 }: { pendingChanges?: number }) {
       {confirmLeave && pendingChanges > 0 && (
         <View style={styles.signOutWarning}>
           <Text style={styles.signOutCopy}>
-            Há {pendingChanges} alterações salvas só neste aparelho. Elas
-            continuarão aqui para você retomar nesta mesma conta e sincronizar
-            quando quiser.
+            Há {pendingChanges} alterações salvas só neste aparelho. Elas serão
+            enviadas quando você voltar a esta conta com internet.
           </Text>
           <Pressable
             accessibilityRole="button"

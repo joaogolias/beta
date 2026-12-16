@@ -30,29 +30,24 @@ type Status = ReturnType<typeof useOfflineStatus>;
 let status: Status;
 let tree: ReactTestRenderer;
 const refresh = vi.fn<() => Promise<void>>();
-const setOfflineMode = vi.fn<(enabled: boolean) => Promise<void>>();
 const resolveConflict = vi.fn<(choice: 'device' | 'cloud') => Promise<void>>();
 const lastSyncedAt = Date.UTC(2026, 9, 4, 12, 30);
 beforeEach(() => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
   refresh.mockReset().mockResolvedValue(undefined);
-  setOfflineMode.mockReset().mockResolvedValue(undefined);
   resolveConflict.mockReset().mockResolvedValue(undefined);
   status = {
     resetVersion: 0,
     ready: true,
     online: true,
-    offlineMode: false,
-    switchingMode: false,
-    modeError: null,
     pending: 0,
     syncing: false,
     error: null,
     conflict: null,
     lastSyncedAt,
+    requestCatalogRefresh: vi.fn(),
     refresh,
     flushPending: vi.fn(async () => undefined),
-    setOfflineMode,
     resolveConflict,
     retry: vi.fn(),
     assertCanEditLibrary: vi.fn(),
@@ -95,8 +90,6 @@ test.each<{ change: Partial<Status>; label: string; symbol: string }>([
   { change: { ready: false }, label: 'Preparando biblioteca', symbol: '↻' },
   { change: { pending: 3 }, label: '3 atividades pendentes', symbol: '↻' },
   { change: { syncing: true }, label: 'Sincronizando', symbol: '↻' },
-  { change: { switchingMode: true }, label: 'Sincronizando', symbol: '↻' },
-  { change: { offlineMode: true }, label: 'Modo offline', symbol: '↻' },
   { change: { online: false }, label: 'Sem conexão', symbol: '↻' },
   {
     change: { lastSyncedAt: null },
@@ -105,11 +98,6 @@ test.each<{ change: Partial<Status>; label: string; symbol: string }>([
   },
   {
     change: { error: 'Falha de conexão' },
-    label: 'Erro de sincronização',
-    symbol: '!',
-  },
-  {
-    change: { modeError: 'Não foi possível voltar online' },
     label: 'Erro de sincronização',
     symbol: '!',
   },
@@ -136,7 +124,6 @@ test.each<{ change: Partial<Status>; label: string; symbol: string }>([
     expect(hosts('Text', indicator())[0].props.children).toBe(symbol);
     expect(modals()).toHaveLength(0);
     expect(refresh).not.toHaveBeenCalled();
-    expect(setOfflineMode).not.toHaveBeenCalled();
   },
 );
 
@@ -234,24 +221,6 @@ test('a later automatic update clears a stale manual failure without reopening t
   expect(modals()).toHaveLength(0);
 });
 
-test('offline mode changes only after the explicitly named online action and failures preserve the choice', async () => {
-  status.offlineMode = true;
-  status.pending = 3;
-  setOfflineMode.mockRejectedValueOnce(
-    new Error('Conecte-se à internet para voltar online.'),
-  );
-  await mount();
-  await open();
-  expect(setOfflineMode).not.toHaveBeenCalled();
-  expect(refresh).not.toHaveBeenCalled();
-  expect(text()).toContain('O modo offline continua ligado');
-  await act(async () => button('Sincronizar e voltar online').props.onPress());
-  expect(setOfflineMode).toHaveBeenCalledExactlyOnceWith(false);
-  expect(refresh).not.toHaveBeenCalled();
-  expect(status.offlineMode).toBe(true);
-  expect(text()).toContain('Conecte-se à internet para voltar online.');
-});
-
 test('disconnected devices keep the update action disabled and never send or switch modes', async () => {
   status.online = false;
   await mount();
@@ -259,7 +228,6 @@ test('disconnected devices keep the update action disabled and never send or swi
   expect(button('Atualizar agora').props.disabled).toBe(true);
   await act(async () => button('Atualizar agora').props.onPress());
   expect(refresh).not.toHaveBeenCalled();
-  expect(setOfflineMode).not.toHaveBeenCalled();
 });
 
 test('cloud resolution needs a second confirmation and cancel/back preserve every pending activity', async () => {
@@ -273,7 +241,7 @@ test('cloud resolution needs a second confirmation and cancel/back preserve ever
   await open();
   await act(async () => button('Usar versão da nuvem').props.onPress());
   expect(modals()).toHaveLength(1);
-  expect(text()).toContain('As 4 atividades ainda não sincronizadas');
+  expect(text()).toContain('As alterações locais ligadas a este conflito');
   expect(text()).toContain('Esta ação não pode ser desfeita.');
   expect(resolveConflict).not.toHaveBeenCalled();
   await act(async () => button('Cancelar e manter pendências').props.onPress());
@@ -326,8 +294,7 @@ test('confirmed cloud resolution is sent once and a failure keeps the confirmati
   expect(button('Usar versão da nuvem')).toBeDefined();
 });
 
-test('session conflicts explain the replacement and explicitly confirm exiting offline mode', async () => {
-  status.offlineMode = true;
+test('session conflicts explain the replacement and explicitly confirm using local changes', async () => {
   status.conflict = {
     kind: 'session',
     canForce: true,
@@ -339,13 +306,11 @@ test('session conflicts explain the replacement and explicitly confirm exiting o
     button('Usar alterações deste aparelho').props.onPress(),
   );
   expect(text()).toContain('A sessão de estudo ativa na nuvem será encerrada');
-  expect(text()).toContain('desligar o modo offline');
   expect(resolveConflict).not.toHaveBeenCalled();
   await act(async () =>
-    button('Usar este aparelho e voltar online').props.onPress(),
+    button('Confirmar alterações deste aparelho').props.onPress(),
   );
   expect(resolveConflict).toHaveBeenCalledExactlyOnceWith('device');
-  expect(setOfflineMode).not.toHaveBeenCalled();
 });
 
 test('conflicts that cannot be forced expose only cloud resolution, and stale confirmations cannot mutate', async () => {
@@ -370,4 +335,28 @@ test('conflicts that cannot be forced expose only cloud resolution, and stale co
     button('Descartar pendências e usar a nuvem').props.onPress(),
   );
   expect(resolveConflict).not.toHaveBeenCalled();
+});
+
+test('requires a fresh review when a different conflict or new dependent answers appear', async () => {
+  const conflict = {
+    operationId: 'operation-A',
+    pending: 1,
+    kind: 'session' as const,
+    canForce: true,
+    message: 'Outra sessão está ativa.',
+  };
+  status.conflict = conflict;
+  await mount();
+  await open();
+  await act(async () => button('Usar versão da nuvem').props.onPress());
+  for (const updateConflict of [
+    { ...conflict, pending: 2 },
+    { ...conflict, operationId: 'operation-B' },
+  ]) {
+    await update({ conflict: updateConflict });
+    const confirm = button('Descartar pendências e usar a nuvem');
+    expect(confirm.props.disabled).toBe(true);
+    await act(async () => confirm.props.onPress());
+    expect(resolveConflict).not.toHaveBeenCalled();
+  }
 });

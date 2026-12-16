@@ -1,8 +1,14 @@
 import { StyleSheet, Text, View } from 'react-native';
-import { blocksForLevel, type JlptLevel } from '../../../shared/jlpt';
+import { blocksForLevel, type PaperLevel } from '../../../shared/jlpt';
 import { palette } from '../theme';
 
-export function BlockPlan({ level }: { level: JlptLevel }) {
+export function BlockPlan({
+  level,
+  timed = true,
+}: {
+  level: PaperLevel;
+  timed?: boolean;
+}) {
   return (
     <View style={styles.stack}>
       {blocksForLevel(level).map((block, index) => (
@@ -10,7 +16,9 @@ export function BlockPlan({ level }: { level: JlptLevel }) {
           <Text style={styles.blockNumber}>{index + 1}</Text>
           <View style={styles.flex}>
             <Text style={styles.cardTitle}>{block.title}</Text>
-            <Text style={styles.meta}>{block.minutes} minutos</Text>
+            <Text style={styles.meta}>
+              {timed ? `${block.minutes} minutos` : 'Sem limite de tempo'}
+            </Text>
           </View>
         </View>
       ))}

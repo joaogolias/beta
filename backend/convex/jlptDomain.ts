@@ -13,8 +13,9 @@ import {
   type PaperPatch,
   type PaperSnapshot,
   type JlptAnswer,
-  type JlptLevel,
+  type PaperLevel,
 } from '../../shared/jlpt';
+import { getContentLanguage, type StudyLanguage } from '../../shared/languages';
 import { normalizedSearch } from './alphabetDomain';
 import { PAGE_READ_BYTES } from './readBudget';
 import {
@@ -52,7 +53,10 @@ export async function createForOwner(
   ownerId: Id<'users'>,
   input: PaperInput,
 ) {
-  const paper = normalizePaper(input),
+  const paper = normalizePaper({
+      ...input,
+      timingMode: input.timingMode ?? 'untimed',
+    }),
     now = Date.now();
   const id = await ctx.db.insert('jlptPapers', {
     ...paper,
@@ -115,7 +119,8 @@ export async function searchForOwner(
   ctx: Context,
   ownerId: Id<'users'>,
   args: {
-    level?: JlptLevel;
+    language?: StudyLanguage;
+    level?: PaperLevel;
     query?: string;
     archived?: boolean;
     paginationOpts: PaginationOptions;
@@ -135,7 +140,17 @@ export async function searchForOwner(
         .withIndex('by_ownerId_and_archived_and_title', (q) =>
           q.eq('ownerId', ownerId).eq('archived', args.archived ?? false),
         );
-  const result = await indexed.paginate(pageOptions(args.paginationOpts));
+  const scoped = args.language
+    ? indexed.filter((q) =>
+        args.language === 'ja'
+          ? q.or(
+              q.eq(q.field('language'), 'ja'),
+              q.eq(q.field('language'), undefined),
+            )
+          : q.eq(q.field('language'), args.language),
+      )
+    : indexed;
+  const result = await scoped.paginate(pageOptions(args.paginationOpts));
   const terms = normalizedSearch(args.query ?? '')
     .trim()
     .split(/\s+/)
@@ -170,13 +185,33 @@ export async function requireAttempt(
   if (!attempt) jlptFail('UNAVAILABLE', 'Tentativa indisponível.');
   return attempt;
 }
-export async function activeForOwner(ctx: Context, ownerId: Id<'users'>) {
+export async function activeForOwner(
+  ctx: Context,
+  ownerId: Id<'users'>,
+  language?: StudyLanguage,
+  questId?: Id<'quests'>,
+) {
   return ctx.db
     .query('jlptAttempts')
     .withIndex('by_ownerId_and_status', (q) =>
       q.eq('ownerId', ownerId).eq('status', 'active'),
     )
-    .unique();
+    .filter((q) =>
+      q.and(
+        q.eq(q.field('questId'), questId),
+        ...(language
+          ? [
+              language === 'ja'
+                ? q.or(
+                    q.eq(q.field('snapshot.language'), 'ja'),
+                    q.eq(q.field('snapshot.language'), undefined),
+                  )
+                : q.eq(q.field('snapshot.language'), language),
+            ]
+          : []),
+      ),
+    )
+    .first();
 }
 export async function startForOwner(
   ctx: MutationCtx,
@@ -214,7 +249,14 @@ export async function startForOwner(
       'CONFLICT',
       'Este simulado está arquivado. Restaure-o antes de iniciar.',
     );
-  if (await activeForOwner(ctx, ownerId))
+  if (
+    await activeForOwner(
+      ctx,
+      ownerId,
+      getContentLanguage(options.snapshot ?? paper),
+      options.questId,
+    )
+  )
     jlptFail(
       'CONFLICT',
       'Há um simulado em andamento. Termine a tentativa atual antes de iniciar outra.',
@@ -316,7 +358,11 @@ export async function finishForOwner(
 export async function historyForOwner(
   ctx: Context,
   ownerId: Id<'users'>,
-  args: { paperId?: Id<'jlptPapers'>; paginationOpts: PaginationOptions },
+  args: {
+    language?: StudyLanguage;
+    paperId?: Id<'jlptPapers'>;
+    paginationOpts: PaginationOptions;
+  },
 ) {
   if (args.paperId) await requirePaper(ctx, ownerId, args.paperId);
   const query = args.paperId
@@ -328,5 +374,15 @@ export async function historyForOwner(
     : ctx.db
         .query('jlptAttempts')
         .withIndex('by_ownerId_and_startedAt', (q) => q.eq('ownerId', ownerId));
-  return query.order('desc').paginate(pageOptions(args.paginationOpts));
+  const scoped = args.language
+    ? query.filter((q) =>
+        args.language === 'ja'
+          ? q.or(
+              q.eq(q.field('snapshot.language'), 'ja'),
+              q.eq(q.field('snapshot.language'), undefined),
+            )
+          : q.eq(q.field('snapshot.language'), args.language),
+      )
+    : query;
+  return scoped.order('desc').paginate(pageOptions(args.paginationOpts));
 }

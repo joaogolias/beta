@@ -3,6 +3,7 @@ import { getDocumentSize } from 'convex/values';
 import type { Doc, Id } from './_generated/dataModel';
 import type { MutationCtx, QueryCtx } from './_generated/server';
 import { fail } from './alphabetDomain';
+import { getContentLanguage, type StudyLanguage } from '../../shared/languages';
 import { getStudyCard, type StudyCardId } from './studyCards';
 import { ReadBudget, LIBRARY_READ_BYTES, PAGE_READ_BYTES } from './readBudget';
 import type { QuestCreateInput } from './questsValidators';
@@ -47,12 +48,16 @@ function normalize(input: QuestCreateInput) {
     fail('VALIDATION', 'Informe um título de até 160 caracteres.');
   if (
     !Number.isSafeInteger(input.startsAt) ||
-    !Number.isSafeInteger(input.dueAt) ||
     input.startsAt < 0 ||
-    input.dueAt <= input.startsAt ||
-    input.dueAt - input.startsAt > QUEST_LIMITS.days * DAY
+    (input.dueAt !== undefined &&
+      (!Number.isSafeInteger(input.dueAt) ||
+        input.dueAt <= input.startsAt ||
+        input.dueAt - input.startsAt > QUEST_LIMITS.days * DAY))
   )
-    fail('VALIDATION', 'A quest precisa de uma janela válida de até 90 dias.');
+    fail(
+      'VALIDATION',
+      'Informe um início válido e, se houver prazo, uma janela de até 90 dias.',
+    );
   try {
     if (
       input.timeZone !== 'UTC' &&
@@ -92,10 +97,11 @@ function normalize(input: QuestCreateInput) {
 }
 export function questSnapshot(quest: Doc<'quests'>): QuestSnapshot {
   return {
+    ...(quest.languages ? { languages: quest.languages } : {}),
     id: quest._id,
     title: quest.title,
     startsAt: quest.startsAt,
-    dueAt: quest.dueAt,
+    ...(quest.dueAt !== undefined ? { dueAt: quest.dueAt } : {}),
     timeZone: quest.timeZone,
     createdAt: quest.createdAt,
     updatedAt: quest.updatedAt,
@@ -135,7 +141,7 @@ export async function requireQuestForPractice(
   if (
     !Number.isSafeInteger(occurredAt) ||
     occurredAt < Math.max(quest.createdAt, quest.startsAt) ||
-    occurredAt >= quest.dueAt
+    (quest.dueAt !== undefined && occurredAt >= quest.dueAt)
   )
     fail('VALIDATION', 'Esta quest está fora do período de prática.');
   if (
@@ -196,9 +202,23 @@ export async function snapshotForOwner(
       q.eq('ownerId', ownerId).gte('completedAt', cutoff),
     )
     .take(QUEST_LIMITS.snapshot + 1);
+  const noDeadlineOpen = await ctx.db
+    .query('quests')
+    .withIndex('by_ownerId_and_status_and_dueAt', (q) =>
+      q.eq('ownerId', ownerId).eq('status', 'open').eq('dueAt', undefined),
+    )
+    .take(QUEST_LIMITS.snapshot + 1);
+  const noDeadlineRecent = await ctx.db
+    .query('quests')
+    .withIndex('by_ownerId_and_dueAt_and_updatedAt', (q) =>
+      q.eq('ownerId', ownerId).eq('dueAt', undefined).gte('updatedAt', cutoff),
+    )
+    .take(QUEST_LIMITS.snapshot + 1);
   const quests = [
     ...new Map(
-      [...due, ...completed].map((quest) => [quest._id, quest]),
+      [...due, ...completed, ...noDeadlineOpen, ...noDeadlineRecent].map(
+        (quest) => [quest._id, quest],
+      ),
     ).values(),
   ];
   if (quests.length > QUEST_LIMITS.snapshot)
@@ -225,12 +245,25 @@ export async function snapshotPageForOwner(ctx: Context, ownerId: Id<'users'>) {
     .withIndex('by_ownerId_and_dueAt', (q) =>
       q
         .eq('ownerId', ownerId)
+        .gte('dueAt', 0)
         .lt('dueAt', Date.now() - QUEST_LIMITS.recentDays * DAY),
     )
     .take(QUEST_LIMITS.snapshot + 1);
+  const olderNoDeadline = await ctx.db
+    .query('quests')
+    .withIndex('by_ownerId_and_dueAt_and_updatedAt', (q) =>
+      q
+        .eq('ownerId', ownerId)
+        .eq('dueAt', undefined)
+        .lt('updatedAt', Date.now() - QUEST_LIMITS.recentDays * DAY),
+    )
+    .filter((q) => q.neq(q.field('status'), 'open'))
+    .take(QUEST_LIMITS.snapshot + 1);
   return {
     quests,
-    hasMoreHistory: older.some((quest) => !included.has(quest._id)),
+    hasMoreHistory: [...older, ...olderNoDeadline].some(
+      (quest) => !included.has(quest._id),
+    ),
   };
 }
 export async function listForOwner(
@@ -298,7 +331,7 @@ export async function createForOwner(
   }
   const now = Date.now();
   if (
-    normalized.dueAt <= now ||
+    (normalized.dueAt !== undefined && normalized.dueAt <= now) ||
     normalized.startsAt > now + QUEST_LIMITS.futureDays * DAY
   )
     fail(
@@ -309,8 +342,12 @@ export async function createForOwner(
     LIBRARY_READ_BYTES,
     'Os textos selecionados excedem o limite técnico de validação. Divida a seleção em outras quests.',
   );
-  for (const reference of normalized.cardIds)
-    budget.consume(await requireQuestCard(ctx, ownerId, reference));
+  const languages = new Set<StudyLanguage>();
+  for (const reference of normalized.cardIds) {
+    const card = await requireQuestCard(ctx, ownerId, reference);
+    budget.consume(card);
+    languages.add(getContentLanguage(card));
+  }
   for (const reference of normalized.paperIds) {
     const id = ctx.db.normalizeId('jlptPapers', reference);
     const paper = id ? await ctx.db.get('jlptPapers', id) : null;
@@ -320,10 +357,14 @@ export async function createForOwner(
         'Um simulado selecionado não está disponível nesta conta.',
       );
     budget.consume(paper);
+    languages.add(getContentLanguage(paper));
   }
   // Reserve document space for eventual completion of every target as well.
-  for (const reference of normalized.storyIds)
-    budget.consume(await requireQuestStory(ctx, ownerId, reference));
+  for (const reference of normalized.storyIds) {
+    const story = await requireQuestStory(ctx, ownerId, reference);
+    budget.consume(story);
+    languages.add(getContentLanguage(story));
+  }
   if (
     getDocumentSize({
       ...normalized,
@@ -339,6 +380,7 @@ export async function createForOwner(
     );
   const id = await ctx.db.insert('quests', {
     ...normalized,
+    languages: [...languages],
     ownerId,
     createdAt: now,
     updatedAt: now,

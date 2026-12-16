@@ -1,6 +1,24 @@
 import { z } from 'zod';
 
-const level = z.enum(['N1', 'N2', 'N3', 'N4', 'N5']);
+const level = z.enum([
+  'N1',
+  'N2',
+  'N3',
+  'N4',
+  'N5',
+  '1',
+  '1.5',
+  '2',
+  '2.5',
+  '3',
+  '3.5',
+  '4',
+  '4.5',
+  '5',
+  '5.5',
+  '6',
+]);
+const language = z.enum(['ja', 'en']);
 const category = z.enum(['alphabet', 'vocabulary', 'grammar']);
 const id = z.string().min(1).max(128);
 const timestamp = z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER);
@@ -29,9 +47,11 @@ export const questCreateSchema = z
         startsAt: timestamp.describe(
           'Início inclusivo em Unix milissegundos. Só atividades posteriores à criação contam.',
         ),
-        dueAt: timestamp.describe(
-          'Prazo exclusivo em Unix milissegundos; janela de até 90 dias.',
-        ),
+        dueAt: timestamp
+          .optional()
+          .describe(
+            'Prazo exclusivo opcional em Unix milissegundos; quando informado, janela de até 90 dias. Omita para não ter prazo de entrega.',
+          ),
         timeZone: z
           .string()
           .min(1)
@@ -75,9 +95,10 @@ export const questListSchema = z
 export const questSnapshotSchema = z
   .object({
     id,
+    languages: z.array(language).optional(),
     title: z.string(),
     startsAt: timestamp,
-    dueAt: timestamp,
+    dueAt: timestamp.optional(),
     timeZone: z.string(),
     createdAt: timestamp,
     updatedAt: timestamp,
@@ -100,6 +121,7 @@ export const questListResultSchema = z.object({
 
 export const studyProgressSchema = z
   .object({
+    language: language.optional(),
     category: z
       .enum(['all', 'alphabet', 'vocabulary', 'grammar'])
       .default('all'),
@@ -128,6 +150,7 @@ export const studyProgressResultSchema = z.object({
   weakCards: z.array(
     z.object({
       id,
+      language: z.string().optional(),
       category,
       label: z.string(),
       levels: z.array(z.string()),
@@ -150,6 +173,7 @@ export const studyProgressResultSchema = z.object({
 
 export const studyCardsSchema = z
   .object({
+    language: language.optional(),
     ...pagination,
     category,
     level: level.optional(),
@@ -190,6 +214,7 @@ export const studyCardsResultSchema = z.object({
 
 export const shikenSearchSchema = z
   .object({
+    language: language.optional(),
     ...pagination,
     limit: z.number().int().min(1).max(25).default(10),
     level: level.optional(),
@@ -199,9 +224,11 @@ export const shikenSearchSchema = z
   .strict();
 const skill = z.enum(['vocabulary', 'grammar', 'reading', 'listening']);
 export const shikenPaperSchema = z.object({
+  language: language.optional(),
   id,
   title: z.string(),
   level,
+  timingMode: z.enum(['untimed', 'jlpt']),
   description: z.string().optional(),
   source: z.string().optional(),
   archived: z.boolean(),
@@ -219,6 +246,7 @@ export const shikenSearchResultSchema = z.object({
 export const shikenPaperResultSchema = z.object({ paper: shikenPaperSchema });
 export const shikenHistorySchema = z
   .object({
+    language: language.optional(),
     ...pagination,
     limit: z.number().int().min(1).max(25).default(10),
     paperId: id.optional(),
@@ -235,6 +263,7 @@ const score = z.object({
   percentage: z.number().nullable(),
 });
 export const shikenAttemptSummarySchema = z.object({
+  language: language.optional(),
   id,
   paperId: id,
   title: z.string(),

@@ -22,6 +22,10 @@ import {
   type StoryRecord,
 } from '../../../shared/stories';
 import { Action, Loading, Notice } from '../alphabet/ui';
+import {
+  getContentLanguage,
+  getStudyLanguage,
+} from '../../../shared/languages';
 import { errorMessage } from '../alphabet/form';
 import { palette } from '../theme';
 import { useStory, useStoryPreferences } from './hooks';
@@ -105,6 +109,8 @@ function ReaderContent({
   quest?: StoryQuest;
 }) {
   const preferences = useStoryPreferences();
+  const language = getContentLanguage(story);
+  const definition = getStudyLanguage(language);
   const [phase, setPhase] = useState<Phase>(
     state.progress?.completedAt === undefined && state.progress?.answers.length
       ? 'quiz'
@@ -145,9 +151,11 @@ function ReaderContent({
   }, [state.saveParagraph]);
   const score = storyScore(story, state.progress);
   const completed = state.progress?.completedAt !== undefined;
-  const hasFurigana = story.paragraphs.some((paragraph) =>
-    paragraph.segments.some((segment) => Boolean(segment.reading)),
-  );
+  const hasFurigana =
+    language === 'ja' &&
+    story.paragraphs.some((paragraph) =>
+      paragraph.segments.some((segment) => Boolean(segment.reading)),
+    );
   const fontSize = 20;
   const question = story.questions[questionIndex];
   const answer = state.progress?.answers.find(
@@ -282,7 +290,7 @@ function ReaderContent({
             {quest ? '‹ Quests' : '‹ Histórias'}
           </Text>
         </Pressable>
-        {reading && (
+        {reading && language === 'ja' && (
           <Pressable
             accessibilityRole="switch"
             accessibilityLabel="Habilitar furigana"
@@ -327,13 +335,18 @@ function ReaderContent({
           <>
             <View style={styles.storyHeading}>
               <Text style={styles.eyebrow}>
-                {story.level} ·{' '}
-                {consulting ? 'CONSULTANDO O TEXTO' : '物語 · MONOGATARI'}
+                {language === 'en' ? 'TOEFL ' : ''}
+                {story.level} · {definition.name} ·{' '}
+                {consulting
+                  ? 'CONSULTANDO O TEXTO'
+                  : language === 'ja'
+                    ? '物語 · MONOGATARI'
+                    : 'STORIES'}
               </Text>
               <Text accessibilityRole="header" style={styles.storyTitle}>
                 {story.title}
               </Text>
-              {!hasFurigana && (
+              {language === 'ja' && !hasFurigana && (
                 <Text style={styles.caption}>
                   Esta história não inclui furigana.
                 </Text>
@@ -734,7 +747,7 @@ function Result({
     <View style={styles.result}>
       <View style={styles.resultBadge} accessible={false}>
         <Text style={styles.resultSymbol} accessible={false}>
-          読
+          {getContentLanguage(story) === 'ja' ? '読' : '✓'}
         </Text>
       </View>
       <Text style={styles.eyebrow}>MAIS UM CAPÍTULO CONCLUÍDO</Text>

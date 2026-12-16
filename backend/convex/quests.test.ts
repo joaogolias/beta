@@ -122,6 +122,66 @@ async function answer(learner: Learner, sessionId: Id<'studySessions'>) {
   return args;
 }
 describe('personal exact-target quests', () => {
+  test('quests without delivery deadline remain available, retry safely and credit completion months later', async () => {
+    const { learner, other, input, first, clock } = await setup();
+    const args = input({ dueAt: undefined, cardIds: [first._id] });
+    const created = await learner.mutation(api.quests.create, args);
+    expect(created.dueAt).toBeUndefined();
+    expect((await learner.mutation(api.quests.create, args)).id).toBe(
+      created.id,
+    );
+    await expect(
+      learner.mutation(api.quests.create, { ...args, dueAt: START + DAY }),
+    ).rejects.toThrow('CONFLICT');
+    clock.now = START + 180 * DAY;
+    const snapshot = await learner.query(api.quests.snapshot, {});
+    expect(snapshot.quests.map((quest) => quest.id)).toContain(created.id);
+    expect(snapshot.hasMoreHistory).toBe(false);
+    await expect(
+      other.mutation(api.quests.start, { id: questId(created.id) }),
+    ).rejects.toThrow('UNAVAILABLE');
+    await answer(learner, await begin(learner, created.id));
+    const completed = await learner.query(api.quests.get, {
+      id: questId(created.id),
+    });
+    expect(completed?.completedAt).toBe(clock.now);
+    expect(
+      (await learner.query(api.quests.snapshot, {})).quests.map(
+        (quest) => quest.id,
+      ),
+    ).toContain(created.id);
+    clock.now += 3 * DAY;
+    const older = await learner.query(api.quests.snapshot, {});
+    expect(older.quests).toEqual([]);
+    expect(older.hasMoreHistory).toBe(true);
+    expect(
+      (
+        await learner.query(api.quests.list, {
+          status: 'completed',
+          paginationOpts: { numItems: 50, cursor: null },
+        })
+      ).page[0].id,
+    ).toBe(created.id);
+  });
+
+  test('cancelled quests without deadline synchronize their closure then stay in history', async () => {
+    const { learner, input, clock } = await setup();
+    const created = await learner.mutation(
+      api.quests.create,
+      input({ dueAt: undefined }),
+    );
+    clock.now += 120 * DAY;
+    await learner.mutation(api.quests.cancel, { id: questId(created.id) });
+    expect(
+      (await learner.query(api.quests.snapshot, {})).quests[0].cancelledAt,
+    ).toBe(clock.now);
+    await expect(begin(learner, created.id)).rejects.toThrow('cancelada');
+    clock.now += 3 * DAY;
+    const snapshot = await learner.query(api.quests.snapshot, {});
+    expect(snapshot.quests).toEqual([]);
+    expect(snapshot.hasMoreHistory).toBe(true);
+  });
+
   test('routes a mixed quest through exact cards, papers and stories and completes only after all three', async () => {
     const { learner, input, first, clock } = await setup();
     const selectedPaper = await learner.mutation(api.jlpt.create, { paper });
@@ -672,7 +732,7 @@ describe('personal exact-target quests', () => {
     await answer(learner, await begin(learner, quest.id));
     await expect(
       learner.mutation(api.quests.start, { id: questId(quest.id) }),
-    ).rejects.toThrow('outro simulado');
+    ).resolves.toMatchObject({ kind: 'shiken' });
     expect(
       (await learner.query(api.jlpt.getAttempt, { id: ordinary._id }))!.status,
     ).toBe('active');

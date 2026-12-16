@@ -10,7 +10,7 @@ export type QuestState =
 export function questState(quest: QuestSnapshot, now: number): QuestState {
   if (quest.completedAt !== undefined) return 'completed';
   if (quest.cancelledAt !== undefined) return 'cancelled';
-  if (now >= quest.dueAt) return 'expired';
+  if (quest.dueAt !== undefined && now >= quest.dueAt) return 'expired';
   return now < quest.startsAt ? 'upcoming' : 'active';
 }
 
@@ -31,11 +31,17 @@ export function groupQuests(quests: QuestSnapshot[], now: number) {
       state === 'expired' || state === 'cancelled' ? 'closed' : state
     ].push(quest);
   }
-  groups.active.sort((a, b) => a.dueAt - b.dueAt);
+  groups.active.sort(
+    (a, b) =>
+      (a.dueAt ?? Infinity) - (b.dueAt ?? Infinity) ||
+      b.createdAt - a.createdAt,
+  );
   groups.upcoming.sort((a, b) => a.startsAt - b.startsAt);
   groups.completed.sort((a, b) => b.completedAt! - a.completedAt!);
   groups.closed.sort(
-    (a, b) => (b.cancelledAt ?? b.dueAt) - (a.cancelledAt ?? a.dueAt),
+    (a, b) =>
+      (b.cancelledAt ?? b.dueAt ?? b.updatedAt) -
+      (a.cancelledAt ?? a.dueAt ?? a.updatedAt),
   );
   return groups;
 }
@@ -49,7 +55,7 @@ export function questEntryState(
     (quest) =>
       quest.cancelledAt === undefined &&
       quest.startsAt <= now &&
-      now < quest.dueAt,
+      (quest.dueAt === undefined || now < quest.dueAt),
   );
   const pending = current.filter(
     (quest) => quest.completedAt === undefined,
@@ -94,10 +100,14 @@ export function relativeQuestTime(quest: QuestSnapshot, now: number) {
       : `Concluída em ${new Intl.DateTimeFormat('pt-BR', { timeZone: quest.timeZone, day: '2-digit', month: '2-digit' }).format(quest.completedAt)}`;
   }
   if (quest.cancelledAt !== undefined) return 'Cancelada';
-  if (now >= quest.dueAt) return 'Prazo encerrado';
+  if (quest.dueAt !== undefined && now >= quest.dueAt) return 'Prazo encerrado';
+  const deadline =
+    quest.dueAt === undefined
+      ? 'Sem prazo'
+      : `Expira em ${duration(quest.dueAt - now)}`;
   if (now < quest.startsAt)
-    return `Começa em ${duration(quest.startsAt - now)} · expira em ${duration(quest.dueAt - now)}`;
-  return `Expira em ${duration(quest.dueAt - now)}`;
+    return `Começa em ${duration(quest.startsAt - now)} · ${deadline.toLowerCase()}`;
+  return deadline;
 }
 /** Delayed server credit can change progress without advancing updatedAt. */
 export function mergeQuestHistory(

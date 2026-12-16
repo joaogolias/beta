@@ -9,6 +9,10 @@ import type {
 import { formatGrammarFaces } from './grammar';
 import { fail, normalizedSearch } from './alphabetContent';
 import { normalizeFilters, type VocabularyFilters } from './vocabularyContent';
+import {
+  matchesContentLevel,
+  normalizeClassifications,
+} from './contentLanguages';
 
 export { normalizeFilters };
 export type GrammarContent = Infer<typeof grammarContentValidator>;
@@ -61,25 +65,12 @@ function examples(values: GrammarContent['examples']) {
   }));
 }
 
-function classifications(values: GrammarContent['classifications']) {
-  if (values.length > 16) fail('VALIDATION', 'Máximo de 16 classificações.');
-  const normalized = values.map(({ scheme, level }) => ({
-    scheme: text(scheme, 'Classificação', 32).toLowerCase(),
-    level: text(level, 'Nível', 32).toUpperCase(),
-  }));
-  if (
-    normalized.some(
-      ({ scheme, level }) => scheme === 'jlpt' && !/^N[1-5]$/.test(level),
-    )
-  )
-    fail('VALIDATION', 'Nível JLPT deve ser N1 a N5.');
-  if (!normalized.some(({ scheme }) => scheme === 'jlpt'))
-    fail('VALIDATION', 'Informe ao menos um nível JLPT desta gramática.');
-  return [
-    ...new Map(
-      normalized.map((item) => [`${item.scheme}:${item.level}`, item]),
-    ).values(),
-  ];
+function classifications(
+  values: GrammarContent['classifications'],
+  language?: string,
+  required = false,
+) {
+  return normalizeClassifications(values, language, required);
 }
 
 export function normalizeContent(input: GrammarCreateInput): GrammarContent {
@@ -90,7 +81,11 @@ export function normalizeContent(input: GrammarCreateInput): GrammarContent {
     shortExplanation: shortExplanation(input.shortExplanation ?? ''),
     examples: examples(input.examples ?? []),
     sortKey: '',
-    classifications: classifications(input.classifications),
+    classifications: classifications(
+      input.classifications,
+      input.language,
+      true,
+    ),
   };
   return { ...content, ...formatGrammarFaces(content) };
 }
@@ -153,13 +148,7 @@ export function matchesFilters(card: GrammarContent, filters: GrammarFilters) {
       !card.language.startsWith(`${filters.language}-`))
   )
     return false;
-  if (
-    filters.level &&
-    !card.classifications.some(
-      ({ scheme, level }) => scheme === 'jlpt' && level === filters.level,
-    )
-  )
-    return false;
+  if (!matchesContentLevel(card, filters)) return false;
   const terms = [
     ...(filters.query ? normalizedSearch(filters.query).split(/\s+/) : []),
     ...(filters.terms?.map(normalizedSearch) ?? []),

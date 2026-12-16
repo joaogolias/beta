@@ -100,6 +100,28 @@ function button(label: string) {
 }
 
 describe('rendered JLPT question navigation', () => {
+  it('keeps an untimed attempt answerable without a countdown after a long interruption', () => {
+    mock.attempt!.snapshot.timingMode = 'untimed';
+    delete mock.attempt!.blockDeadlineAt;
+    mock.attempt!.startedAt = Date.now() - 365 * 86_400_000;
+    const html = renderToStaticMarkup(
+      React.createElement(JlptAttemptScreen, {
+        attemptId,
+        onHome: () => undefined,
+      }),
+    );
+    expect(html).toContain('Simulado sem limite de tempo');
+    expect(html).toContain('Sem limite de tempo. Continue no seu ritmo.');
+    expect(html).not.toContain('Tempo restante');
+    expect(html).not.toContain('NaN');
+    expect(button('Alternativa 1: 一')).not.toContain('disabled');
+    expect(button('Voltar aos simulados, salvando o progresso')).toBeDefined();
+  });
+  it('still disables answers when a legacy timed attempt has expired', () => {
+    mock.attempt!.blockDeadlineAt = Date.now() - 1;
+    expect(button('Alternativa 1: 一')).toContain('disabled');
+    expect(button('Voltar aos simulados, mantendo o cronômetro')).toBeDefined();
+  });
   it('keeps completion enabled beside Previous on the answered final listening question', () => {
     mock.attempt!.blockIndex = 2;
     const rendered = button('Finalizar prova');

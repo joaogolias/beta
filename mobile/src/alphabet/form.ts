@@ -1,5 +1,11 @@
 import type { AlphabetContent } from '../../../backend/convex/alphabetDomain';
 import { formatKanjiFaces } from '../../../shared/kanji';
+import {
+  getContentLanguage,
+  getStudyLanguage,
+  type ProficiencyLevel,
+  type StudyLanguage,
+} from '../../../shared/languages';
 
 export const jlptLevels = ['N5', 'N4', 'N3', 'N2', 'N1'] as const;
 export type JlptLevel = (typeof jlptLevels)[number];
@@ -10,7 +16,10 @@ export type KanjiDraft = {
   kunYomi: string;
   onYomi: string;
   radicals: string;
-  levels: JlptLevel[];
+  levels: ProficiencyLevel[];
+  readings?: string;
+  front?: string;
+  back?: string;
   examples: ExampleDraft[];
 };
 
@@ -38,17 +47,24 @@ export function emptyDraft(): KanjiDraft {
 }
 
 export function draftFromCard(card: AlphabetContent): KanjiDraft {
-  if (card.details.kind !== 'kanji')
-    throw new Error('Este editor aceita cards de kanji.');
+  const definition = getStudyLanguage(getContentLanguage(card));
   return {
     symbol: card.symbol,
     meanings: card.meanings.join('; '),
-    kunYomi: card.details.kunYomi.join('; '),
-    onYomi: card.details.onYomi.join('; '),
-    radicals: card.details.radicals.join('; '),
-    levels: jlptLevels.filter((level) =>
+    kunYomi:
+      card.details.kind === 'kanji' ? card.details.kunYomi.join('; ') : '',
+    onYomi: card.details.kind === 'kanji' ? card.details.onYomi.join('; ') : '',
+    radicals:
+      card.details.kind === 'kanji' ? card.details.radicals.join('; ') : '',
+    readings:
+      card.details.kind === 'generic' ? card.details.readings.join('; ') : '',
+    front: card.front,
+    back: card.back,
+    levels: definition.levels.filter((level) =>
       card.classifications.some(
-        (entry) => entry.scheme === 'jlpt' && entry.level === level,
+        (entry) =>
+          entry.scheme === definition.classificationScheme &&
+          entry.level === level,
       ),
     ),
     examples: card.examples.map((example) => ({
@@ -86,26 +102,60 @@ export function kanjiDataFromCard(
 export function contentFromDraft(
   draft: KanjiDraft,
   original?: AlphabetContent,
+  language: StudyLanguage = 'ja',
 ): AlphabetContent {
-  if (!draft.symbol.trim()) throw new Error('Informe o kanji.');
+  const definition = getStudyLanguage(
+    original ? getContentLanguage(original) : language,
+  );
+  const generic = original
+    ? original.details.kind === 'generic'
+    : definition.id !== 'ja';
+  if (!draft.symbol.trim())
+    throw new Error(generic ? 'Informe o caractere.' : 'Informe o kanji.');
   if (!splitEntries(draft.meanings).length)
     throw new Error('Informe pelo menos um significado.');
-  if (!draft.levels.length)
-    throw new Error('Selecione pelo menos um nível JLPT.');
+  if (
+    !draft.levels.length ||
+    draft.levels.some(
+      (level) => !(definition.levels as readonly string[]).includes(level),
+    )
+  )
+    throw new Error(
+      `Selecione pelo menos um nível ${definition.classificationScheme.toUpperCase()}.`,
+    );
   if (draft.examples.some((example) => !example.text.trim())) {
     throw new Error(
       'Preencha o texto de cada exemplo ou remova o exemplo vazio.',
     );
   }
-  const data = kanjiDataFromDraft(draft);
+  const kanjiData = kanjiDataFromDraft(draft);
+  const data = generic
+    ? {
+        symbol: draft.symbol.trim(),
+        meanings: splitEntries(draft.meanings),
+        details: {
+          kind: 'generic' as const,
+          readings: splitEntries(draft.readings ?? ''),
+        },
+      }
+    : kanjiData;
+  const faces = generic
+    ? {
+        front: draft.front?.trim() || data.symbol,
+        back: draft.back?.trim() || data.meanings.join('; '),
+      }
+    : formatKanjiFaces(kanjiData);
   return {
     ...data,
-    language: original?.language ?? 'ja',
-    writingSystem: original?.writingSystem ?? 'Hani',
+    language: original?.language ?? definition.id,
+    writingSystem: original?.writingSystem ?? definition.writingSystem,
     classifications: [
-      ...draft.levels.map((level) => ({ scheme: 'jlpt', level })),
+      ...draft.levels.map((level) => ({
+        scheme: definition.classificationScheme,
+        level,
+      })),
       ...(original?.classifications.filter(
-        (entry) => entry.scheme !== 'jlpt',
+        (entry) => entry.scheme !== definition.classificationScheme,
       ) ?? []),
     ],
     examples: draft.examples.map((example) => ({
@@ -113,8 +163,11 @@ export function contentFromDraft(
       ...(example.reading.trim() ? { reading: example.reading.trim() } : {}),
       ...(example.meaning.trim() ? { meaning: example.meaning.trim() } : {}),
     })),
-    ...formatKanjiFaces(data),
-    sortKey: data.details.kunYomi[0] || data.details.onYomi[0] || data.symbol,
+    ...faces,
+    sortKey:
+      data.details.kind === 'generic'
+        ? data.details.readings[0] || data.symbol
+        : data.details.kunYomi[0] || data.details.onYomi[0] || data.symbol,
   };
 }
 

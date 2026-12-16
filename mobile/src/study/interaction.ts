@@ -30,7 +30,6 @@ export interface InteractionState {
 }
 
 interface InteractionActions {
-  online: () => boolean;
   blocked?: () => boolean;
   reveal: () => Promise<unknown>;
   commit: (rating: StudyRating) => Promise<unknown>;
@@ -272,14 +271,12 @@ export function createStudyProjection<
 /** One presentation owns one interaction; a swipe or button submits its rating. */
 export function createStudyInteraction({
   revealed = false,
-  online,
   blocked,
   reveal,
   commit,
   describeError,
 }: {
   revealed?: boolean;
-  online: () => boolean;
   blocked?: () => boolean;
   reveal: () => Promise<unknown>;
   commit: (rating: StudyRating) => Promise<unknown>;
@@ -290,20 +287,11 @@ export function createStudyInteraction({
     rating: null,
     error: null,
   };
-  let actions: InteractionActions = { online, blocked, reveal, commit };
+  let actions: InteractionActions = { blocked, reveal, commit };
   const listeners = new Set<() => void>();
   function update(next: InteractionState) {
     state = next;
     for (const listener of listeners) listener();
-  }
-  function connected() {
-    if (actions.online()) return true;
-    update({
-      ...state,
-      error:
-        'Aguarde a conexão ou ative o modo offline na engrenagem. Seu card continua aqui.',
-    });
-    return false;
   }
   return {
     setActions(next: InteractionActions) {
@@ -321,8 +309,7 @@ export function createStudyInteraction({
         update({ ...state, phase: 'ready', error: null });
     },
     async reveal() {
-      if (state.phase !== 'front' || actions.blocked?.() || !connected())
-        return false;
+      if (state.phase !== 'front' || actions.blocked?.()) return false;
       update({ ...state, phase: 'revealing', error: null });
       try {
         await actions.reveal();
@@ -334,8 +321,7 @@ export function createStudyInteraction({
       }
     },
     async advance(rating: StudyRating) {
-      if (!canAdvance(state) || actions.blocked?.() || !connected())
-        return false;
+      if (!canAdvance(state) || actions.blocked?.()) return false;
       // Lock synchronously, before awaiting the mutation: repeated gestures and
       // the accessible rating buttons cannot submit this presentation twice.
       update({ ...state, rating, phase: 'saving', error: null });

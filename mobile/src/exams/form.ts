@@ -1,10 +1,15 @@
 import {
+  getContentLanguage,
+  getStudyLanguage,
+  type ProficiencyLevel,
+  type StudyLanguage,
+} from '../../../shared/languages';
+import {
   normalizeContent,
   type ExamContent,
   type ExamCreateInput,
   type ExamPatch,
 } from '../../../shared/examContent';
-import { jlptLevels, type JlptLevel } from '../alphabet/form';
 
 export type ExamDraft = {
   title: string;
@@ -12,7 +17,7 @@ export type ExamDraft = {
   answer: string;
   explanation: string;
   alternatives: string[];
-  levels: JlptLevel[];
+  levels: ProficiencyLevel[];
   examReference: string;
   year: string;
   section: string;
@@ -41,9 +46,12 @@ export function draftFromCard(card: ExamContent): ExamDraft {
     answer: card.answer,
     explanation: card.explanation,
     alternatives: [...card.alternatives],
-    levels: jlptLevels.filter((level) =>
+    levels: getStudyLanguage(getContentLanguage(card)).levels.filter((level) =>
       card.classifications.some(
-        (item) => item.scheme === 'jlpt' && item.level === level,
+        (item) =>
+          item.scheme ===
+            getStudyLanguage(getContentLanguage(card)).classificationScheme &&
+          item.level === level,
       ),
     ),
     examReference: card.examReference ?? '',
@@ -56,7 +64,11 @@ export function draftFromCard(card: ExamContent): ExamDraft {
 export function contentFromDraft(
   draft: ExamDraft,
   original?: ExamContent,
+  language: StudyLanguage = 'ja',
 ): ExamCreateInput {
+  const definition = getStudyLanguage(
+    original ? getContentLanguage(original) : language,
+  );
   for (const [key, label] of [
     ['title', 'o título'],
     ['prompt', 'o enunciado'],
@@ -67,9 +79,13 @@ export function contentFromDraft(
   }
   if (
     !draft.levels.length ||
-    draft.levels.some((level) => !jlptLevels.includes(level))
+    draft.levels.some(
+      (level) => !(definition.levels as readonly string[]).includes(level),
+    )
   )
-    throw new Error('Selecione pelo menos um nível JLPT.');
+    throw new Error(
+      `Selecione pelo menos um nível ${definition.classificationScheme.toUpperCase()}.`,
+    );
   if (draft.alternatives.some((alternative) => !alternative.trim()))
     throw new Error('Preencha ou remova as alternativas vazias.');
   const year = draft.year.trim() ? Number(draft.year) : undefined;
@@ -82,7 +98,7 @@ export function contentFromDraft(
   )
     throw new Error('Informe um ano entre 1900 e 2100.');
   const input: ExamCreateInput = {
-    language: original?.language ?? 'ja',
+    language: original?.language ?? definition.id,
     title: draft.title.trim(),
     prompt: draft.prompt.trim(),
     answer: draft.answer.trim(),
@@ -90,9 +106,13 @@ export function contentFromDraft(
     alternatives: draft.alternatives.map((value) => value.trim()),
     sortKey: draft.title.trim(),
     classifications: [
-      ...draft.levels.map((level) => ({ scheme: 'jlpt', level })),
-      ...(original?.classifications.filter((item) => item.scheme !== 'jlpt') ??
-        []),
+      ...draft.levels.map((level) => ({
+        scheme: definition.classificationScheme,
+        level,
+      })),
+      ...(original?.classifications.filter(
+        (item) => item.scheme !== definition.classificationScheme,
+      ) ?? []),
     ],
     ...(draft.examReference.trim()
       ? { examReference: draft.examReference.trim() }

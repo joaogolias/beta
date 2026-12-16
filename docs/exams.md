@@ -1,4 +1,25 @@
-# Simulados JLPT — Shiken
+# Provas de proficiência — JLPT e TOEFL
+
+BETA-28 mantém provas e tentativas por idioma. Japonês usa JLPT N5–N1; inglês
+usa faixas de referência TOEFL de 1 a 6, em incrementos de 0,5, conforme a
+[escala publicada pela ETS para 2026](https://www.ets.org/toefl/test-takers/ibt/scores/understand-scores.html).
+A faixa classifica a dificuldade desejada do material, sem ser uma nota estimada.
+
+O treino de inglês cobre questões objetivas de Reading e Listening, com
+vocabulário e gramática auxiliares opcionais. É necessário incluir ao menos uma
+questão de leitura e uma de escuta, com áudio. Este formato não avalia Speaking
+ou Writing, não reproduz a adaptação da prova oficial e não converte acertos em
+nota TOEFL. A aplicação é sem limite de tempo e possui blocos de leitura/uso do
+inglês e escuta. O catálogo, a criação e o histórico seguem o idioma ativo; uma
+quest pode abrir diretamente uma prova de outro idioma.
+
+Uma tentativa avulsa por idioma e uma tentativa por quest podem coexistir sem
+encerrar outras práticas. Novas edições preservam idioma, nível, questões e
+resultado dos snapshots anteriores. Registros sem `language` continuam sendo
+japonês. Os nomes internos `jlptPapers`, `jlptAttempts` e os endpoints `jlpt:*`
+foram mantidos para compatibilidade do cache e dos comandos offline.
+
+## Japonês
 
 O BAB-15 é um módulo de provas de múltipla escolha, separado dos cards de memória. **試験 · Shiken** mantém provas, alternativas marcadas, cronômetros e resultados próprios. As respostas nunca entram no Benkyou ou nas estatísticas de memorização.
 
@@ -20,7 +41,7 @@ A duração de escuta é uma referência e pode variar conforme a gravação. N�
 
 ## Cadastro e aplicação
 
-O cadastro pode ser salvo como rascunho e editado por área. Para iniciar, deve conter as quatro áreas e áudio em todas as questões de escuta. O app prepara as mídias necessárias antes de iniciar o relógio; uma falha de download impede iniciar uma prova incompleta. Arquivar retira a prova do catálogo ativo e mantém as tentativas anteriores.
+O cadastro pode ser salvo como rascunho e editado por área. Para iniciar, deve conter as quatro áreas e áudio em todas as questões de escuta. Ao começar pelo detalhe da prova, o app prepara as mídias necessárias antes de iniciar o relógio; uma falha de download mantém a prova disponível para tentar novamente. Quests iniciam a tentativa pelo conteúdo já salvo, sem aguardar sincronização. Ao chegar a uma questão de escuta com conexão, o áudio é baixado automaticamente e fica disponível para retomada offline. A ação de preparar todas as mídias no detalhe continua disponível antes de ficar sem internet. Arquivar retira a prova do catálogo ativo e mantém as tentativas anteriores.
 
 Durante a prova, o usuário marca uma alternativa, pode limpar a resposta, sinalizar questões para revisar e navegar dentro do bloco atual. Avançar para outro bloco exige confirmação e fecha o anterior. O prazo é absoluto: sair da tela ou fechar o app não reinicia nem pausa o cronômetro. Depois do prazo, novas respostas daquele bloco são bloqueadas; o usuário inicia o próximo quando estiver pronto. A entrega pode ser antecipada mediante confirmação, deixando as questões restantes sem resposta.
 
@@ -30,9 +51,9 @@ Não há frente/verso, autoavaliação ou revelação antecipada do gabarito. A 
 
 ## Persistência e compatibilidade
 
-Provas e tentativas pertencem ao usuário autenticado. A tentativa congela a prova e o gabarito; editar o cadastro não altera o que foi respondido. Revisões impedem sobrescrever alterações concorrentes. Cadastro e edição exigem internet e modo online. A fila offline preserva alternativas, marcações, avanço e entrega antes de confirmar a ação na interface. Recibos e aliases evitam duplicação ao repetir envios. Tentativas offline só são enviadas quando o usuário escolhe sincronizar e voltar online nas configurações.
+Provas e tentativas pertencem ao usuário autenticado. A tentativa congela a prova e o gabarito; editar o cadastro não altera o que foi respondido. Revisões impedem sobrescrever alterações concorrentes. Cadastro e edição exigem internet. A fila local preserva alternativas, marcações, avanço e entrega antes de confirmar a ação na interface. O envio acontece automaticamente quando há conexão e autenticação, em segundo plano; o usuário pode iniciar, responder, entregar e retomar provas enquanto esse envio ocorre. Uma falha de rede mantém a fila para a próxima tentativa automática. Recibos e aliases evitam duplicação e preservam a rota da prova quando o identificador local recebe o identificador do servidor. Revisões rejeitam uma resposta atrasada sem alterar a resposta já salva.
 
-Os arquivos de mídia são baixados separadamente com verificação de conclusão. Apenas arquivos efetivamente disponíveis são tratados como preparados para offline. O cache de dados mantém até 200 provas e as 100 tentativas mais recentes, além da ativa; o histórico completo pode ser consultado online. Cada prova aceita até 200 questões e 400 KB de conteúdo textual.
+Os arquivos de mídia são baixados separadamente com verificação de conclusão. A sincronização de respostas não bloqueia o áudio ou a imagem enquanto há conexão. Ao reconectar, a questão de escuta tenta baixar o áudio que ainda falta; reproduzir continua sendo uma ação manual. Apenas arquivos efetivamente disponíveis são tratados como preparados para offline; uma mídia ainda não baixada precisa de conexão. O cache de dados mantém até 200 provas e as 100 tentativas mais recentes, além das ativas; o histórico completo pode ser consultado online. Cada prova aceita até 200 questões e 400 KB de conteúdo textual.
 
 Os antigos registros de examCards e seu histórico foram preservados para compatibilidade. Não são convertidos automaticamente em provas: perguntas abertas não fornecem alternativas, gabarito estruturado nem área confiável. Novas seleções do Benkyou excluem esses itens. Comandos antigos já pendentes podem terminar sua sincronização.
 

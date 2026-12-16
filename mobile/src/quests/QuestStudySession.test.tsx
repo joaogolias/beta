@@ -17,7 +17,6 @@ vi.mock('../offline/hooks', () => ({
   useQuery: () => projection,
   useMutation: (reference: Parameters<typeof getFunctionName>[0]) =>
     getFunctionName(reference) === 'study:rate' ? rate : finish,
-  useConvexConnectionState: () => ({ isWebSocketConnected: true }),
   useOfflineStatus: () => ({ ready: true }),
 }));
 vi.mock('../study/StudyCard', () => ({ StudyCard: 'StudyCard' }));
@@ -28,6 +27,7 @@ function makeProjection(status: 'active' | 'completed' = 'active') {
     session: {
       _id: 'session',
       mode: 'direct',
+      filters: {},
       status,
       total: 100,
       answered: status === 'active' ? 99 : 100,
@@ -39,7 +39,9 @@ function makeProjection(status: 'active' | 'completed' = 'active') {
       revision: 0,
     },
     presentation:
-      status === 'active' ? { _id: 'presentation', revealedAt: 1 } : null,
+      status === 'active'
+        ? { _id: 'presentation', revealedAt: 1, snapshot: { language: 'en' } }
+        : null,
     undoPresentationId: 'previous',
   };
 }
@@ -99,6 +101,7 @@ async function mount() {
 test('advances a technical batch only after the last card exit finishes, without celebrating the partial quest', async () => {
   await mount();
   expect(textContent()).toContain('Card 100 de 251');
+  expect(textContent()).toContain('Inglês');
   await act(async () => card().props.onBusyChange(true));
   await act(async () => card().props.onCommit('correct'));
   projection = makeProjection('completed');
@@ -138,4 +141,20 @@ test('does not leave the practice if ending it fails to save', async () => {
   await act(async () => end.props.onPress());
   expect(onExit).not.toHaveBeenCalled();
   expect(textContent()).toContain('Não foi possível salvar no aparelho');
+});
+
+test('keeps the current card mounted when reconnection confirms its permanent ID', async () => {
+  projection.presentation!._id = 'local:presentation';
+  await mount();
+  const before = card();
+  projection = {
+    ...projection,
+    presentation: {
+      ...projection.presentation!,
+      _id: 'confirmed-presentation',
+    },
+  };
+  await act(async () => tree.update(content()));
+  expect(card()).toBe(before);
+  expect(card().props.presentation._id).toBe('confirmed-presentation');
 });

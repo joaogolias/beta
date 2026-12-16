@@ -1,3 +1,4 @@
+import { sameStudyContext } from '../../shared/languages';
 import { paginationOptsValidator } from 'convex/server';
 import { getDocumentSize, v, type Infer } from 'convex/values';
 import { PAGE_READ_BYTES, SESSION_SNAPSHOT_BYTES } from './readBudget';
@@ -157,12 +158,14 @@ export const start = mutation({
     ) {
       fail('VALIDATION', 'Escolha entre 1 e 100 cards por sessão.');
     }
-    const active = await ctx.db
-      .query('studySessions')
-      .withIndex('by_ownerId_and_status', (q) =>
-        q.eq('ownerId', ownerId).eq('status', 'active'),
-      )
-      .unique();
+    const active = (
+      await ctx.db
+        .query('studySessions')
+        .withIndex('by_ownerId_and_status', (q) =>
+          q.eq('ownerId', ownerId).eq('status', 'active'),
+        )
+        .collect()
+    ).find((session) => sameStudyContext(session, { filters: args }));
     if (active) return active;
     const filters = normalizeStudyFilters(args);
     let cards = await studyCandidates(ctx, ownerId, filters, MAX_CANDIDATES);
@@ -287,15 +290,24 @@ export async function createQuestSessionForOwner(
 }
 
 export const active = query({
-  args: {},
-  handler: async (ctx) => {
+  args: {
+    language: v.optional(v.string()),
+    questId: v.optional(v.id('quests')),
+  },
+  handler: async (ctx, args) => {
     const ownerId = await requireOwner(ctx);
-    return await ctx.db
-      .query('studySessions')
-      .withIndex('by_ownerId_and_status', (q) =>
-        q.eq('ownerId', ownerId).eq('status', 'active'),
-      )
-      .unique();
+    return (
+      (
+        await ctx.db
+          .query('studySessions')
+          .withIndex('by_ownerId_and_status', (q) =>
+            q.eq('ownerId', ownerId).eq('status', 'active'),
+          )
+          .collect()
+      ).find((session) =>
+        sameStudyContext(session, { filters: args, questId: args.questId }),
+      ) ?? null
+    );
   },
 });
 
@@ -533,12 +545,14 @@ export async function undoForOwner(
     previous.rating === undefined
   )
     fail('CONFLICT', 'Só é possível voltar à última resposta desta sessão.');
-  const activeSession = await ctx.db
-    .query('studySessions')
-    .withIndex('by_ownerId_and_status', (q) =>
-      q.eq('ownerId', ownerId).eq('status', 'active'),
-    )
-    .unique();
+  const activeSession = (
+    await ctx.db
+      .query('studySessions')
+      .withIndex('by_ownerId_and_status', (q) =>
+        q.eq('ownerId', ownerId).eq('status', 'active'),
+      )
+      .collect()
+  ).find((item) => sameStudyContext(item, session));
   if (activeSession && activeSession._id !== sessionId)
     fail('CONFLICT', 'Termine a sessão atual antes de voltar a esta.');
   const attempt = await ctx.db

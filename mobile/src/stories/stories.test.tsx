@@ -10,6 +10,18 @@ import {
 import { StoriesScreen } from './StoriesScreen';
 import { StoryReader } from './StoryReader';
 import { nextQuestionIndex, rubyTokens } from './presentation';
+import {
+  getStudyLanguage,
+  type StudyLanguage,
+} from '../../../shared/languages';
+
+let selectedLanguage: StudyLanguage = 'ja';
+vi.mock('../languages/context', () => ({
+  useStudyLanguage: () => ({
+    language: selectedLanguage,
+    definition: getStudyLanguage(selectedLanguage),
+  }),
+}));
 
 vi.mock('react-native', () => ({
   BackHandler: { addEventListener: () => ({ remove: vi.fn() }) },
@@ -121,6 +133,7 @@ let tick: number;
 let scrollTo: ReturnType<typeof vi.fn>;
 let questContext: ComponentProps<typeof StoryReader>['quest'];
 beforeEach(() => {
+  selectedLanguage = 'ja';
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
   tick = 200;
   scrollTo = vi.fn();
@@ -210,6 +223,51 @@ async function press(label: string) {
   await act(async () => host(label).props.onPress());
   await updateReader();
 }
+
+test('English reading uses its own language even when opened from a Japanese quest and hides furigana controls', async () => {
+  state.story = {
+    ...story,
+    language: 'en',
+    level: '4',
+    title: 'A small library',
+    paragraphs: [
+      {
+        id: 'p1',
+        segments: [{ text: 'Yesterday I visited a small library.' }],
+        translation: 'Ontem visitei uma pequena biblioteca.',
+      },
+    ],
+  };
+  selectedLanguage = 'ja';
+  await mountReader();
+  expect(text()).toContain('A small library');
+  expect(text()).toContain('TOEFL');
+  expect(text()).toContain('Inglês');
+  expect(text()).not.toContain('Esta história não inclui furigana.');
+  expect(
+    tree.root.findAll(
+      (node) => node.props.accessibilityLabel === 'Habilitar furigana',
+    ),
+  ).toHaveLength(0);
+});
+
+test('English catalogue offers TOEFL bands instead of JLPT levels', async () => {
+  selectedLanguage = 'en';
+  await act(async () => {
+    tree = create(
+      <StoriesScreen
+        filters={{ status: 'all' }}
+        onFiltersChange={vi.fn()}
+        onOpen={vi.fn()}
+      />,
+    );
+  });
+  expect(host('Nível 3.5')).toBeDefined();
+  expect(text()).toContain('TOEFL');
+  expect(
+    tree.root.findAll((node) => node.props.accessibilityLabel === 'Nível N5'),
+  ).toHaveLength(0);
+});
 
 test('filters and paginates the catalog while distinguishing new, resumed and complete readings', async () => {
   const progress = applyStoryProgress(story, null, {

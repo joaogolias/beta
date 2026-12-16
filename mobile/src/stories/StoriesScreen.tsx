@@ -1,5 +1,5 @@
 import { Pressable, StyleSheet, Text, View } from 'react-native';
-import { STORY_LEVELS } from '../../../shared/stories';
+import { useStudyLanguage } from '../languages/context';
 import { Action, Loading, Notice } from '../alphabet/ui';
 import { palette } from '../theme';
 import { StudyEntry } from '../study/StudyEntry';
@@ -7,11 +7,12 @@ import { useStories } from './hooks';
 import { readingMinutes, type StoryFilters } from './presentation';
 
 export function StoriesEntry({ onPress }: { onPress: () => void }) {
+  const { language, definition } = useStudyLanguage();
   return (
     <StudyEntry
-      title="Monogatari"
-      glyph="物語"
-      caption="Histórias · leia em japonês"
+      title={language === 'ja' ? 'Monogatari' : 'Stories'}
+      glyph={language === 'ja' ? '物語' : 'Aa'}
+      caption={`Histórias · leia em ${definition.name.toLowerCase()}`}
       onPress={onPress}
     />
   );
@@ -26,13 +27,16 @@ export function StoriesScreen({
   onFiltersChange: (filters: StoryFilters) => void;
   onOpen: (id: string) => void;
 }) {
+  const { language, definition } = useStudyLanguage();
   const { items, loading, error, hasMore, loadingMore, loadMore, offline } =
-    useStories(filters);
+    useStories({ ...filters, language });
   const filtered = filters.level !== undefined || filters.status !== 'all';
   return (
     <View style={styles.screen}>
       <View style={styles.heading}>
-        <Text style={styles.kicker}>物語 · MONOGATARI</Text>
+        <Text style={styles.kicker}>
+          {language === 'ja' ? '物語 · MONOGATARI' : 'STORIES · INGLÊS'}
+        </Text>
         <Text accessibilityRole="header" style={styles.title}>
           Histórias
         </Text>
@@ -79,7 +83,7 @@ export function StoriesScreen({
         accessibilityLabel="Nível das histórias"
         style={styles.levelRow}
       >
-        {[undefined, ...STORY_LEVELS].map((level) => (
+        {[undefined, ...definition.levels].map((level) => (
           <Pressable
             key={level ?? 'all'}
             accessibilityRole="radio"
@@ -97,7 +101,7 @@ export function StoriesScreen({
                 filters.level === level && styles.selectedText,
               ]}
             >
-              {level ?? 'Todos'}
+              {level ? `${language === 'en' ? 'TOEFL ' : ''}${level}` : 'Todos'}
             </Text>
           </Pressable>
         ))}
@@ -113,7 +117,7 @@ export function StoriesScreen({
       ) : !items.length ? (
         <View style={styles.empty}>
           <Text style={styles.emptyGlyph} accessible={false}>
-            物語
+            {language === 'ja' ? '物語' : 'Aa'}
           </Text>
           <Text accessibilityRole="header" style={styles.emptyTitle}>
             {filtered
@@ -157,7 +161,10 @@ export function StoriesScreen({
               ]}
             >
               <View style={styles.cardMeta}>
-                <Text style={styles.levelBadge}>{story.level}</Text>
+                <Text style={styles.levelBadge}>
+                  {language === 'en' ? 'TOEFL ' : ''}
+                  {story.level}
+                </Text>
                 <Text style={[styles.state, completed && styles.complete]}>
                   {completed
                     ? '✓ Concluída'

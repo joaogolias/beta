@@ -12,7 +12,12 @@ import {
 } from 'react-native';
 import { api } from '../../../backend/convex/_generated/api';
 import type { Doc, Id } from '../../../backend/convex/_generated/dataModel';
-import { jlptLevels, type JlptLevel } from './form';
+import {
+  getContentLanguage,
+  getStudyLanguage,
+  type ProficiencyLevel,
+} from '../../../shared/languages';
+import { useStudyLanguage } from '../languages/context';
 import type { CardCategory } from '../vocabulary/CategoryPicker';
 import { palette } from '../theme';
 import { RockTexture } from '../brand/RockTexture';
@@ -21,7 +26,7 @@ import { Action, Choice, Field, Loading, Notice, ui } from './ui';
 export type LibraryFilters = {
   category: CardCategory;
   query: string;
-  level: JlptLevel | '';
+  level: ProficiencyLevel | '';
   archived: boolean;
   reading: string;
   radical: string;
@@ -43,6 +48,11 @@ const collections = {
   N2: { name: 'Mais horizontes', mark: '広' },
   N1: { name: 'Cada nuance', mark: '深' },
 } as const;
+function collection(level: ProficiencyLevel) {
+  return level in collections
+    ? collections[level as keyof typeof collections]
+    : { name: `Faixa TOEFL ${level}`, mark: 'Aa' };
+}
 
 export function LibraryScreen({
   filters,
@@ -63,6 +73,8 @@ export function LibraryScreen({
   onOpenExam: (id: Id<'examCards'>) => void;
   onLoadMoreReady?: (callback: (() => void) | null) => void;
 }) {
+  const { language, definition } = useStudyLanguage();
+  const japanese = language === 'ja';
   const vocabulary = filters.category === 'vocabulary';
   const grammar = filters.category === 'grammar';
   const exam = filters.category === 'exam';
@@ -76,12 +88,12 @@ export function LibraryScreen({
     vocabulary || grammar || exam
       ? 'skip'
       : {
-          language: 'ja',
-          writingSystem: 'Hani',
+          language,
+          writingSystem: definition.writingSystem,
           archived: filters.archived,
           ...(query ? { query } : {}),
           ...(reading ? { reading } : {}),
-          ...(radical ? { radical } : {}),
+          ...(japanese && radical ? { radical } : {}),
           ...(filters.level ? { level: filters.level } : {}),
         },
     { initialNumItems: 12 },
@@ -90,7 +102,7 @@ export function LibraryScreen({
     api.vocabulary.search,
     vocabulary
       ? {
-          language: 'ja',
+          language,
           archived: filters.archived,
           ...(query ? { query } : {}),
           ...(filters.level ? { level: filters.level } : {}),
@@ -102,7 +114,7 @@ export function LibraryScreen({
     api.grammar.search,
     grammar
       ? {
-          language: 'ja',
+          language,
           archived: filters.archived,
           ...(query ? { query } : {}),
           operator: filters.operator ?? 'AND',
@@ -115,7 +127,7 @@ export function LibraryScreen({
     api.exams.search,
     exam
       ? {
-          language: 'ja',
+          language,
           archived: filters.archived,
           ...(query ? { query } : {}),
           ...(filters.level ? { level: filters.level } : {}),
@@ -139,20 +151,30 @@ export function LibraryScreen({
   const extraFilters = Boolean(
     filters.reading || filters.radical || filters.archived,
   );
-  const label = exam
-    ? 'Shiken'
-    : grammar
-      ? 'Bunpou'
-      : vocabulary
-        ? 'Kotoba'
-        : 'Kanji';
+  const label = !japanese
+    ? exam
+      ? 'Tests'
+      : grammar
+        ? 'Grammar'
+        : vocabulary
+          ? 'Vocabulary'
+          : 'Writing'
+    : exam
+      ? 'Shiken'
+      : grammar
+        ? 'Bunpou'
+        : vocabulary
+          ? 'Kotoba'
+          : 'Kanji';
   const kind = exam
     ? 'questões'
     : grammar
       ? 'gramática'
       : vocabulary
         ? 'palavras'
-        : 'kanji';
+        : japanese
+          ? 'kanji'
+          : 'caracteres';
   return (
     <View style={styles.library}>
       <View style={styles.titleRow}>
@@ -167,8 +189,19 @@ export function LibraryScreen({
                   : 'UM UNIVERSO EM CADA TRAÇO'}
           </Text>
           <Text accessibilityRole="header" style={styles.title}>
-            {exam ? '試験' : grammar ? '文法' : vocabulary ? 'ことば' : '漢字'}
-            <Text style={styles.romanTitle}> / {label}</Text>
+            {japanese
+              ? exam
+                ? '試験'
+                : grammar
+                  ? '文法'
+                  : vocabulary
+                    ? 'ことば'
+                    : '漢字'
+              : label}
+            <Text style={styles.romanTitle}>
+              {' '}
+              / {japanese ? label : definition.name}
+            </Text>
           </Text>
         </View>
         <Pressable
@@ -180,7 +213,9 @@ export function LibraryScreen({
                 ? 'Nova gramática'
                 : vocabulary
                   ? 'Novo vocabulário'
-                  : 'Novo kanji'
+                  : japanese
+                    ? 'Novo kanji'
+                    : 'Novo caractere'
           }
           onPress={() =>
             onCreate(
@@ -209,7 +244,9 @@ export function LibraryScreen({
                   ? 'Voltar para todas as gramáticas'
                   : vocabulary
                     ? 'Voltar para todas as palavras'
-                    : 'Voltar para todos os kanji'
+                    : japanese
+                      ? 'Voltar para todos os kanji'
+                      : 'Voltar para todos os caracteres'
             }
             onPress={() => onFiltersChange({ ...filters, level: '' })}
             style={styles.breadcrumb}
@@ -219,10 +256,12 @@ export function LibraryScreen({
           <View style={styles.collectionHero}>
             <RockTexture tone="dark" />
             <View style={styles.heroCopy}>
-              <Text style={styles.heroEyebrow}>COLEÇÃO JLPT</Text>
+              <Text style={styles.heroEyebrow}>
+                COLEÇÃO {definition.classificationScheme.toUpperCase()}
+              </Text>
               <Text style={styles.heroLevel}>{filters.level}</Text>
               <Text style={styles.heroName}>
-                {collections[filters.level].name}
+                {collection(filters.level).name}
               </Text>
             </View>
             <View
@@ -231,7 +270,7 @@ export function LibraryScreen({
             >
               <View style={styles.heroOrbitInner} />
               <Text style={styles.heroMark}>
-                {collections[filters.level].mark}
+                {collection(filters.level).mark}
               </Text>
             </View>
           </View>
@@ -242,15 +281,17 @@ export function LibraryScreen({
             <Text accessibilityRole="header" style={styles.sectionTitle}>
               Explore por nível
             </Text>
-            <Text style={styles.caption}>JLPT · N5 → N1</Text>
+            <Text style={styles.caption}>
+              {japanese ? 'JLPT · N5 → N1' : 'TOEFL · 1 → 6'}
+            </Text>
           </View>
           <ScrollView
             horizontal
             showsHorizontalScrollIndicator={false}
             contentContainerStyle={styles.shelf}
-            accessibilityLabel="Coleções por nível JLPT"
+            accessibilityLabel={`Coleções por nível ${definition.classificationScheme.toUpperCase()}`}
           >
-            {jlptLevels.map((level, index) => (
+            {definition.levels.map((level, index) => (
               <Pressable
                 key={level}
                 accessibilityRole="button"
@@ -307,7 +348,7 @@ export function LibraryScreen({
                     index % 2 === 1 && styles.darkText,
                   ]}
                 >
-                  {collections[level].name}
+                  {collection(level).name}
                 </Text>
               </Pressable>
             ))}
@@ -325,13 +366,19 @@ export function LibraryScreen({
                   : 'Seu acervo'}
             </Text>
             <Text style={styles.caption}>
-              {grammar
-                ? 'Por ordem de criação'
-                : vocabulary
-                  ? 'Hiragana → katakana · あ → ん'
+              {!japanese
+                ? grammar
+                  ? 'Por ordem de criação'
                   : exam
                     ? 'Questões do acervo'
-                    : 'Kun’yomi → on’yomi · あ → ん'}
+                    : 'Por leitura e data de criação'
+                : grammar
+                  ? 'Por ordem de criação'
+                  : vocabulary
+                    ? 'Hiragana → katakana · あ → ん'
+                    : exam
+                      ? 'Questões do acervo'
+                      : 'Kun’yomi → on’yomi · あ → ん'}
             </Text>
           </View>
           <Pressable
@@ -380,7 +427,9 @@ export function LibraryScreen({
                   ? 'Estrutura, explicação ou exemplo…'
                   : vocabulary
                     ? 'Palavra, leitura ou tradução…'
-                    : 'Kanji, leitura ou significado…'
+                    : japanese
+                      ? 'Kanji, leitura ou significado…'
+                      : 'Caractere, leitura ou significado…'
             }
             placeholderTextColor={palette.muted}
             value={filters.query}
@@ -396,7 +445,7 @@ export function LibraryScreen({
         {grammar && (searchOpen || Boolean(filters.query)) && (
           <View style={ui.field}>
             <Text style={ui.note}>
-              Separe termos por espaço. O texto japonês é preservado.
+              Separe termos por espaço. A escrita cadastrada é preservada.
             </Text>
             <View
               style={ui.row}
@@ -453,7 +502,9 @@ export function LibraryScreen({
                   ? 'Buscando suas gramáticas…'
                   : vocabulary
                     ? 'Buscando suas palavras…'
-                    : 'Buscando seus kanji…'
+                    : japanese
+                      ? 'Buscando seus kanji…'
+                      : 'Buscando seus caracteres…'
             }
           />
         ) : (
@@ -461,13 +512,15 @@ export function LibraryScreen({
             {page.results.length === 0 && (
               <View style={styles.empty}>
                 <Text style={styles.emptyMark}>
-                  {exam
-                    ? '試験'
-                    : grammar
-                      ? '文法'
-                      : vocabulary
-                        ? 'ことば'
-                        : '字'}
+                  {!japanese
+                    ? 'Aa'
+                    : exam
+                      ? '試験'
+                      : grammar
+                        ? '文法'
+                        : vocabulary
+                          ? 'ことば'
+                          : '字'}
                 </Text>
                 <Text style={styles.emptyTitle}>
                   {filtered
@@ -491,7 +544,9 @@ export function LibraryScreen({
                               ? 'uma gramática'
                               : vocabulary
                                 ? 'uma palavra'
-                                : 'um kanji') +
+                                : japanese
+                                  ? 'um kanji'
+                                  : 'um caractere') +
                           (filters.level
                             ? ' com o nível ' + filters.level
                             : '') +
@@ -600,7 +655,7 @@ export function LibraryScreen({
                   }
                 />
               </View>
-              {!vocabulary && !grammar && !exam && (
+              {!vocabulary && !grammar && !exam && japanese && (
                 <>
                   <Field
                     label="Leitura kun’yomi ou on’yomi"
@@ -659,12 +714,16 @@ function ExamRow({
           <Text numberOfLines={2} style={styles.word}>
             {card.title}
           </Text>
-          <LevelChips classifications={card.classifications} />
+          <LevelChips
+            classifications={card.classifications}
+            language={card.language}
+          />
         </View>
         <Text style={styles.reading}>
           {[card.examReference, card.year, card.section]
             .filter(Boolean)
-            .join(' · ') || 'Questão JLPT'}
+            .join(' · ') ||
+            `Questão ${getStudyLanguage(getContentLanguage(card)).classificationScheme.toUpperCase()}`}
         </Text>
         <Text numberOfLines={2} style={styles.wordMeaning}>
           {card.prompt}
@@ -695,7 +754,10 @@ function GrammarRow({
           <Text numberOfLines={2} style={styles.word}>
             {card.title}
           </Text>
-          <LevelChips classifications={card.classifications} />
+          <LevelChips
+            classifications={card.classifications}
+            language={card.language}
+          />
         </View>
         <Text numberOfLines={2} style={styles.wordMeaning}>
           {card.shortExplanation || card.explanation}
@@ -708,12 +770,16 @@ function GrammarRow({
 
 function LevelChips({
   classifications,
+  language = 'ja',
 }: {
   classifications: { scheme: string; level: string }[];
+  language?: string;
 }) {
-  const levels = jlptLevels.filter((level) =>
+  const definition = getStudyLanguage(getContentLanguage({ language }));
+  const levels = definition.levels.filter((level) =>
     classifications.some(
-      (item) => item.scheme === 'jlpt' && item.level === level,
+      (item) =>
+        item.scheme === definition.classificationScheme && item.level === level,
     ),
   );
   return (
@@ -737,7 +803,10 @@ function KanjiRow({
     <Pressable
       accessibilityRole="button"
       accessibilityLabel={
-        'Abrir kanji ' + card.symbol + ': ' + card.meanings.join(', ')
+        `Abrir ${card.details.kind === 'kanji' ? 'kanji' : 'caractere'} ` +
+        card.symbol +
+        ': ' +
+        card.meanings.join(', ')
       }
       onPress={onPress}
       style={({ pressed }) => [styles.cardRow, pressed && styles.pressedRow]}
@@ -755,7 +824,10 @@ function KanjiRow({
               '—'}
           </Text>
         )}
-        <LevelChips classifications={card.classifications} />
+        <LevelChips
+          classifications={card.classifications}
+          language={card.language}
+        />
       </View>
       <Text style={styles.rowArrow}>↗</Text>
     </Pressable>
@@ -788,7 +860,10 @@ function VocabularyRow({
           <Text numberOfLines={2} style={styles.word}>
             {card.expression}
           </Text>
-          <LevelChips classifications={card.classifications} />
+          <LevelChips
+            classifications={card.classifications}
+            language={card.language}
+          />
         </View>
         {card.reading && <Text style={styles.reading}>{card.reading}</Text>}
         <Text numberOfLines={2} style={styles.wordMeaning}>

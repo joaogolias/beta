@@ -3,6 +3,7 @@ import { QuestsEntry } from '../quests/QuestsScreen';
 import { StoriesEntry } from '../stories/StoriesScreen';
 import { palette } from '../theme';
 import { StudyEntry } from './StudyEntry';
+import { useStudyLanguage } from '../languages/context';
 
 export function StudyHome({
   onQuests,
@@ -13,10 +14,13 @@ export function StudyHome({
   onStories: () => void;
   onFlashcards: () => void;
 }) {
+  const { language } = useStudyLanguage();
   return (
     <View style={styles.screen}>
       <View style={styles.heading}>
-        <Text style={styles.kicker}>勉強 · BENKYOU</Text>
+        <Text style={styles.kicker}>
+          {language === 'ja' ? '勉強 · BENKYOU' : 'STUDY · ESTUDAR'}
+        </Text>
         <Text accessibilityRole="header" style={styles.title}>
           Como vamos estudar?
         </Text>
@@ -26,7 +30,7 @@ export function StudyHome({
       <StoriesEntry onPress={onStories} />
       <StudyEntry
         title="Anki"
-        glyph="暗記"
+        glyph={language === 'ja' ? '暗記' : 'Aa'}
         caption="Flashcards · exercite a memória"
         tone="stone"
         onPress={onFlashcards}

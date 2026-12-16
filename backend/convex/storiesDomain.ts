@@ -4,6 +4,11 @@ import type { MutationCtx, QueryCtx } from './_generated/server';
 import { fail } from './alphabetDomain';
 import { PAGE_READ_BYTES } from './readBudget';
 import {
+  getContentLanguage,
+  getStudyLanguage,
+  type StudyLanguage,
+} from '../../shared/languages';
+import {
   creditForOwner,
   questSnapshot,
   requireQuestForPractice,
@@ -57,10 +62,21 @@ function identifiers(values: string[], label: string) {
     );
 }
 export function normalizeStory(input: StoryContent): StoryContent {
-  const story = { ...input, title: input.title.trim() };
+  if (
+    input.language !== undefined &&
+    input.language !== 'ja' &&
+    input.language !== 'en'
+  )
+    fail('VALIDATION', 'Idioma da história inválido.');
+  const language = getContentLanguage(input);
+  const definition = getStudyLanguage(language);
+  const story = { ...input, language, title: input.title.trim() };
   text(story.title, 160, 'Título');
-  if (!['N5', 'N4', 'N3', 'N2', 'N1'].includes(story.level))
-    fail('VALIDATION', 'Informe um nível entre N5 e N1.');
+  if (!(definition.levels as readonly string[]).includes(story.level))
+    fail(
+      'VALIDATION',
+      `Informe um nível ${definition.classificationScheme.toUpperCase()} válido para este idioma.`,
+    );
   if (
     !story.paragraphs.length ||
     story.paragraphs.length > STORY_LIMITS.paragraphs
@@ -81,6 +97,7 @@ export function normalizeStory(input: StoryContent): StoryContent {
       if (segment.reading !== undefined) {
         text(segment.reading, 200, 'Furigana');
         if (
+          language === 'ja' &&
           !/^[\p{Script=Hiragana}\p{Script=Katakana}ー・\s]+$/u.test(
             segment.reading,
           )
@@ -132,6 +149,7 @@ export function normalizeStory(input: StoryContent): StoryContent {
 export function storyRecord(story: Doc<'stories'>): StoryRecord {
   return {
     id: story._id,
+    language: getContentLanguage(story),
     contentVersion: story.contentVersion ?? 1,
     title: story.title,
     level: story.level,
@@ -223,6 +241,7 @@ export async function getLatestForOwner(
 }
 function storyContent(story: StoryContent): StoryContent {
   return {
+    language: getContentLanguage(story),
     title: story.title,
     level: story.level,
     paragraphs: story.paragraphs,
@@ -257,10 +276,27 @@ async function readingRecord(
   progress: Doc<'storyProgress'> | null,
 ) {
   const record = progress
-    ? versionRecord(ctx, story, progress.contentVersion ?? 1)
+    ? await versionRecord(ctx, story, progress.contentVersion ?? 1)
     : storyRecord(story);
+  // Reading aids can be corrected without moving a saved reading to another
+  // edition. Keep the immutable original for scoring and creation retries.
+  const sameReading =
+    getContentLanguage(record) === getContentLanguage(story) &&
+    record.title === story.title &&
+    record.level === story.level &&
+    canonical(record.questions) === canonical(story.questions) &&
+    record.paragraphs.length === story.paragraphs.length &&
+    record.paragraphs.every((paragraph, index) => {
+      const latest = story.paragraphs[index];
+      return (
+        paragraph.id === latest.id &&
+        paragraph.segments.map((segment) => segment.text).join('') ===
+          latest.segments.map((segment) => segment.text).join('')
+      );
+    });
   return {
-    ...(await record),
+    ...record,
+    ...(sameReading ? { paragraphs: story.paragraphs } : {}),
     ...(progress?.questId ? { questId: progress.questId } : {}),
   };
 }
@@ -375,6 +411,7 @@ export async function listForOwner(
   ownerId: Id<'users'>,
   args: {
     paginationOpts: PaginationOptions;
+    language?: StudyLanguage;
     level?: StoryLevel;
     status?: 'all' | 'new' | 'completed';
     archived?: boolean;
@@ -428,7 +465,18 @@ export async function listForOwner(
               .withIndex('by_ownerId_and_archived_and_createdAt', (q) =>
                 q.eq('ownerId', ownerId).eq('archived', archived),
               );
-  const result = await query
+  const languageQuery =
+    args.language === undefined
+      ? query
+      : query.filter((q) =>
+          args.language === 'ja'
+            ? q.or(
+                q.eq(q.field('language'), 'ja'),
+                q.eq(q.field('language'), undefined),
+              )
+            : q.eq(q.field('language'), args.language),
+        );
+  const result = await languageQuery
     .order('desc')
     .paginate({ ...args.paginationOpts, maximumBytesRead: PAGE_READ_BYTES });
   const page = await Promise.all(
@@ -545,13 +593,41 @@ export async function offlineSnapshotForOwner(
       'VALIDATION',
       'Reconcilie até 100 histórias baixadas por atualização.',
     );
-  const latest = await ctx.db
-    .query('stories')
-    .withIndex('by_ownerId_and_archived_and_createdAt', (q) =>
-      q.eq('ownerId', ownerId).eq('archived', false),
-    )
-    .order('desc')
-    .take(STORY_LIMITS.snapshot + 1);
+  // Reserve recent content for each supported language so a large Japanese
+  // catalogue cannot displace every English reading from the offline download.
+  const languagePages = await Promise.all(
+    (['ja', 'en'] as const).map(async (language) => {
+      // Missing language is indexed separately for stories created before BETA-28.
+      const storedLanguages =
+        language === 'ja' ? (['ja', undefined] as const) : (['en'] as const);
+      const pages = await Promise.all(
+        storedLanguages.map((storedLanguage) =>
+          ctx.db
+            .query('stories')
+            .withIndex(
+              'by_ownerId_and_archived_and_language_and_createdAt',
+              (q) =>
+                q
+                  .eq('ownerId', ownerId)
+                  .eq('archived', false)
+                  .eq('language', storedLanguage),
+            )
+            .order('desc')
+            .take(STORY_LIMITS.snapshot + 1),
+        ),
+      );
+      return pages
+        .flat()
+        .sort(
+          (a, b) =>
+            b.createdAt - a.createdAt || b._creationTime - a._creationTime,
+        )
+        .slice(0, STORY_LIMITS.snapshot + 1);
+    }),
+  );
+  const latest = languagePages.flatMap((page) =>
+    page.slice(0, STORY_LIMITS.snapshot),
+  );
   const continuing = await ctx.db
     .query('storyProgress')
     .withIndex('by_ownerId_and_completed_and_updatedAt', (q) =>
@@ -564,8 +640,7 @@ export async function offlineSnapshotForOwner(
     const doc = await ctx.db.get('stories', progress.storyId);
     if (doc?.ownerId === ownerId && !doc.archived) candidates.set(doc._id, doc);
   }
-  for (const story of latest.slice(0, STORY_LIMITS.snapshot))
-    candidates.set(story._id, story);
+  for (const story of latest) candidates.set(story._id, story);
   const stories: StoryRecord[] = [],
     storyProgress: StoryProgress[] = [];
   const contexts = new Map<
@@ -588,15 +663,37 @@ export async function offlineSnapshotForOwner(
   }
   // Exact quest targets need their own latest edition even when a general
   // reading of the same story is pinned to an older edition.
-  const recentQuests = await ctx.db
+  const datedQuests = await ctx.db
     .query('quests')
     .withIndex('by_ownerId_and_dueAt', (q) =>
       q.eq('ownerId', ownerId).gte('dueAt', Date.now() - 2 * 86_400_000),
     )
     .take(201);
+  const undatedOpenQuests = await ctx.db
+    .query('quests')
+    .withIndex('by_ownerId_and_status_and_dueAt', (q) =>
+      q.eq('ownerId', ownerId).eq('status', 'open').eq('dueAt', undefined),
+    )
+    .take(201);
+  const undatedRecentQuests = await ctx.db
+    .query('quests')
+    .withIndex('by_ownerId_and_dueAt_and_updatedAt', (q) =>
+      q
+        .eq('ownerId', ownerId)
+        .eq('dueAt', undefined)
+        .gte('updatedAt', Date.now() - 2 * 86_400_000),
+    )
+    .take(201);
+  const recentQuests = [
+    ...new Map(
+      [...datedQuests, ...undatedOpenQuests, ...undatedRecentQuests].map(
+        (quest) => [quest._id, quest],
+      ),
+    ).values(),
+  ];
   let bytes = 0,
     omitted =
-      latest.length > STORY_LIMITS.snapshot ||
+      languagePages.some((page) => page.length > STORY_LIMITS.snapshot) ||
       continuing.length > STORY_LIMITS.continuing ||
       recentQuests.length > 200;
   questContexts: for (const quest of recentQuests.slice(0, 200)) {
@@ -606,7 +703,10 @@ export async function offlineSnapshotForOwner(
       if (!storyId) continue;
       const key = storyReadingKey(storyId, quest._id);
       if (contexts.has(key)) continue;
-      if (contexts.size >= STORY_LIMITS.snapshot + STORY_LIMITS.continuing) {
+      if (
+        contexts.size >=
+        STORY_LIMITS.snapshot * languagePages.length + STORY_LIMITS.continuing
+      ) {
         omitted = true;
         break questContexts;
       }

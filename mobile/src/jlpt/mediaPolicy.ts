@@ -11,7 +11,7 @@ export function assertMediaDownloadAllowed(assertOnline: () => void) {
     assertOnline();
   } catch {
     throw new Error(
-      'Esta mídia ainda não está disponível offline. Conecte à internet e saia do modo offline nas configurações para baixá-la.',
+      'Esta mídia ainda não está disponível offline. Conecte à internet para baixá-la.',
     );
   }
 }

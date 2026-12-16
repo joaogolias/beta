@@ -1,4 +1,5 @@
 export interface VocabularyFaceSource {
+  language?: string;
   expression: string;
   reading?: string;
   readingOmitted?: boolean;
@@ -10,7 +11,9 @@ export interface VocabularyFaceSource {
 export function formatVocabularyFaces(card: VocabularyFaceSource) {
   const sections = [
     ...(!card.readingOmitted && card.reading?.trim()
-      ? [`読み方 · Leitura: ${card.reading.trim()}`]
+      ? [
+          `${card.language?.split('-')[0] === 'en' ? 'Pronúncia' : '読み方 · Leitura'}: ${card.reading.trim()}`,
+        ]
       : []),
     ...(card.translations.pt?.length
       ? [`Português: ${card.translations.pt.join('; ')}`]

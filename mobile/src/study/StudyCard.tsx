@@ -67,7 +67,6 @@ export interface StudyCardProps {
   onReveal: () => Promise<unknown>;
   onCommit: (rating: StudyRating) => Promise<unknown>;
   onAdvanceComplete?: () => void;
-  online?: boolean;
   disabled?: boolean;
   remaining?: number;
   onBusyChange?: (busy: boolean) => void;
@@ -80,7 +79,6 @@ export function StudyCard(props: StudyCardProps) {
   const [interaction] = useState(() =>
     createStudyInteraction({
       revealed: presentation.revealedAt !== undefined,
-      online: () => props.online !== false,
       blocked: () => props.disabled === true,
       reveal: props.onReveal,
       commit: props.onCommit,
@@ -90,7 +88,6 @@ export function StudyCard(props: StudyCardProps) {
   useLayoutEffect(() => {
     callbacks.current = props;
     interaction.setActions({
-      online: () => props.online !== false,
       blocked: () => props.disabled === true,
       reveal: props.onReveal,
       commit: props.onCommit,
@@ -335,7 +332,9 @@ export function StudyCard(props: StudyCardProps) {
                 ? 'UMA ESTRUTURA, NOVAS POSSIBILIDADES'
                 : isExam
                   ? 'LEIA, PENSE, DESCUBRA'
-                  : 'UMA PALAVRA, NOVAS POSSIBILIDADES'}
+                  : 'symbol' in presentation.snapshot
+                    ? 'UM CARACTERE, UMA NOVA LEMBRANÇA'
+                    : 'UMA PALAVRA, NOVAS POSSIBILIDADES'}
       </Text>
       <View style={[styles.deck, { height: cardHeight + 14 }]}>
         {remaining > 1 && (

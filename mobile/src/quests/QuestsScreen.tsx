@@ -3,6 +3,7 @@ import { Pressable, StyleSheet, Text, View } from 'react-native';
 import { api } from '../../../backend/convex/_generated/api';
 import type { Id } from '../../../backend/convex/_generated/dataModel';
 import type { QuestSnapshot } from '../../../shared/quests';
+import { getStudyLanguage } from '../../../shared/languages';
 import { Action, Loading, Notice } from '../alphabet/ui';
 import { errorMessage } from '../alphabet/form';
 import { IbexMascot } from '../brand/IbexMascot';
@@ -65,7 +66,7 @@ export function QuestsScreen({ onStarted }: Props) {
   const study = useQuery(api.study.active, {});
   const exam = useQuery(api.jlpt.active, {});
   const start = useMutation(api.quests.start);
-  const { online, offlineMode, pending } = useOfflineStatus();
+  const { online, pending } = useOfflineStatus();
   const [view, setView] = useState<'active' | 'completed'>('active');
   const [showClosed, setShowClosed] = useState(false);
   const [showHistory, setShowHistory] = useState(false);
@@ -86,25 +87,25 @@ export function QuestsScreen({ onStarted }: Props) {
     showHistory ? { status: 'all' } : 'skip',
     { initialNumItems: 20 },
   );
+  const recent = snapshot?.quests ?? [];
+  // Keep optimistic quest credit visible while fetching older history.
+  const localIds = new Set(pending ? recent.map((quest) => quest.id) : []);
   const quests = mergeQuestHistory(
-    snapshot?.quests ?? [],
-    showHistory ? history.results : [],
+    recent,
+    showHistory
+      ? history.results.filter((quest) => !localIds.has(quest.id))
+      : [],
   );
   const now = useQuestTime(quests);
   const groups = groupQuests(quests, now);
-  const connected = online && !offlineMode;
-  // The paginated hook serves only local history until pending writes are sent.
-  const remoteHistoryAvailable = connected && pending === 0;
   const loadingHistory =
-    showHistory &&
-    remoteHistoryAvailable &&
-    history.status === 'LoadingFirstPage';
+    showHistory && online && history.status === 'LoadingFirstPage';
   const limitedHistory =
     snapshot?.hasMoreHistory &&
-    (!showHistory || !remoteHistoryAvailable || history.status !== 'Exhausted');
+    (!showHistory || !online || history.status !== 'Exhausted');
   function emptyHistory(label: 'concluída' | 'encerrada') {
     return limitedHistory
-      ? `Nenhuma quest ${label} ${showHistory && remoteHistoryAvailable ? 'nas quests consultadas' : 'no histórico recente'}.`
+      ? `Nenhuma quest ${label} ${showHistory && online ? 'nas quests consultadas' : 'no histórico recente'}.`
       : `Nenhuma quest ${label} ainda.`;
   }
   async function launch(id: string) {
@@ -148,6 +149,11 @@ export function QuestsScreen({ onStarted }: Props) {
         <View style={styles.copy}>
           <Text accessibilityRole="header" style={styles.cardTitle}>
             {quest.title}
+          </Text>
+          <Text style={styles.meta}>
+            {(quest.languages ?? ['ja'])
+              .map((language) => getStudyLanguage(language).name)
+              .join(' · ')}
           </Text>
           <Text style={styles.meta}>
             Criada em{' '}
@@ -197,6 +203,7 @@ export function QuestsScreen({ onStarted }: Props) {
       <Text accessibilityRole="header" style={styles.title}>
         Quests
       </Text>
+      <Text style={styles.meta}>Seus desafios de todos os idiomas.</Text>
       <View accessibilityRole="tablist" style={styles.tabs}>
         {(
           [
@@ -274,29 +281,23 @@ export function QuestsScreen({ onStarted }: Props) {
               )}
             </View>
           )}
-          {snapshot?.hasMoreHistory && !connected && (
+          {snapshot?.hasMoreHistory && !online && (
             <Text style={styles.meta}>
-              Histórico recente salvo neste aparelho. Volte ao modo online para
+              Histórico recente salvo neste aparelho. Conecte à internet para
               consultar quests anteriores.
-            </Text>
-          )}
-          {snapshot.hasMoreHistory && connected && pending > 0 && (
-            <Text style={styles.meta}>
-              Histórico recente salvo neste aparelho. As quests anteriores ficam
-              disponíveis após sincronizar as atividades pendentes.
             </Text>
           )}
           {snapshot?.hasMoreHistory && !showHistory && (
             <Action
               secondary
               label="Consultar histórico completo"
-              disabled={!remoteHistoryAvailable}
+              disabled={!online}
               onPress={() => setShowHistory(true)}
             />
           )}
           {loadingHistory && <Loading label="Consultando histórico…" />}
           {showHistory &&
-            remoteHistoryAvailable &&
+            online &&
             (history.status === 'CanLoadMore' ||
               history.status === 'LoadingMore') && (
               <Action

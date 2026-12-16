@@ -38,7 +38,8 @@ import { StudySession, StudySettings } from '../study/StudyScreens';
 import { StudyHome } from '../study/StudyHome';
 import { ProgressScreen } from '../study/ProgressScreen';
 import { SyncStatus } from './SyncStatus';
-import { SettingsControl } from './SettingsControl';
+import { useStudyLanguage } from '../languages/context';
+import { LanguageControl } from '../languages/LanguageControl';
 import { palette } from '../theme';
 import { StreakCard } from '../streak/StreakCard';
 import { QuestsEntry, QuestsScreen } from '../quests/QuestsScreen';
@@ -107,8 +108,52 @@ export function StudyShell({
   name: string;
   accountControl: ReactNode;
 }) {
+  const { language } = useStudyLanguage();
+  return (
+    <LanguageStudyShell
+      key={language}
+      name={name}
+      accountControl={accountControl}
+    />
+  );
+}
+
+function LanguageStudyShell({
+  name,
+  accountControl,
+}: {
+  name: string;
+  accountControl: ReactNode;
+}) {
+  const { language } = useStudyLanguage();
+  const languageTabs =
+    language === 'ja'
+      ? tabs
+      : tabs.map((item) => ({
+          ...item,
+          label: (
+            {
+              alphabet: 'Aa',
+              vocabulary: 'Words',
+              grammar: 'Grammar',
+              exam: 'TOEFL',
+              study: 'Study',
+              progress: 'Progress',
+            } as Record<StudyTab, string>
+          )[item.key],
+          reading: (
+            {
+              alphabet: 'Alfabeto',
+              vocabulary: 'Vocabulário',
+              grammar: 'Gramática',
+              exam: 'Provas',
+              study: 'Estudar',
+              progress: 'Progresso',
+            } as Record<StudyTab, string>
+          )[item.key],
+        }));
   const development = useDevelopmentEnvironment();
-  const { resetVersion, online, offlineMode, switchingMode, refresh } =
+  const { resetVersion, online, refresh, requestCatalogRefresh } =
     useOfflineStatus();
   const [refreshing, setRefreshing] = useState(false);
   const refreshInFlight = useRef(false);
@@ -127,7 +172,21 @@ export function StudyShell({
     route.name === 'jlpt-home' ||
     route.name === 'quests' ||
     route.name === 'stories';
-  const canRefresh = catalog && online && !offlineMode && !switchingMode;
+  const canRefresh = catalog && online;
+  // Only entering a destination requests freshness. Searches, filters and
+  // synchronization state changes must not turn this into continuous polling.
+  const refreshOnOpenKey =
+    route.name === 'library'
+      ? `library:${route.category}`
+      : catalog ||
+          route.name === 'study-home' ||
+          route.name === 'study-settings' ||
+          route.name === 'progress'
+        ? route.name
+        : null;
+  useEffect(() => {
+    if (refreshOnOpenKey) requestCatalogRefresh();
+  }, [refreshOnOpenKey, requestCatalogRefresh]);
   const tab = selectedTab(route, navigation.questOrigin);
   const parent = parentRoute(route, navigation.questOrigin);
   const filters = route.name === 'library' ? libraries[route.category] : null;
@@ -172,15 +231,10 @@ export function StudyShell({
     return () => subscription.remove();
   }, [navigation]);
   function open(next: StudyRoute) {
-    if (
-      next.name.endsWith('-editor') &&
-      (!online || offlineMode || switchingMode)
-    ) {
+    if (next.name.endsWith('-editor') && !online) {
       Alert.alert(
         `${development ? 'DEV · ' : ''}Sua biblioteca é editada online`,
-        switchingMode
-          ? 'Aguarde a mudança de modo terminar para criar ou editar itens.'
-          : 'Conecte à internet e desligue o modo offline nas configurações para criar ou editar itens. Você pode continuar estudando o conteúdo já salvo.',
+        'Conecte à internet para criar ou editar itens. Você pode continuar estudando o conteúdo já salvo.',
       );
       return;
     }
@@ -217,7 +271,7 @@ export function StudyShell({
     }
   }
   const studyContext = filters
-    ? `${filters.category === 'alphabet' ? 'Kanji' : filters.category === 'grammar' ? 'Bunpou' : filters.category === 'exam' ? 'Shiken' : 'Kotoba'} · ${filters.level || 'Todos os níveis'}`
+    ? `${languageTabs.find((item) => item.key === filters.category)?.reading} · ${filters.level || 'Todos os níveis'}`
     : '';
   return (
     <SafeAreaView style={styles.screen}>
@@ -230,13 +284,13 @@ export function StudyShell({
                   <Text style={styles.brandSymbol}>文</Text>
                 </View>
                 <Text style={styles.wordmark}>beta</Text>
+                <LanguageControl />
               </View>
               <View
                 style={styles.accountActions}
                 accessibilityLabel={`Conta de ${name}`}
               >
                 <SyncStatus />
-                <SettingsControl />
                 {accountControl}
               </View>
             </View>
@@ -244,7 +298,6 @@ export function StudyShell({
           {immersive && (
             <View style={styles.immersiveTools}>
               <SyncStatus />
-              <SettingsControl />
             </View>
           )}
         </View>
@@ -302,17 +355,21 @@ export function StudyShell({
               >
                 <Text style={styles.backText}>
                   {parent.name === 'jlpt-home'
-                    ? '‹ Shiken'
+                    ? language === 'ja'
+                      ? '‹ Shiken'
+                      : '‹ Provas'
                     : parent.name === 'jlpt-paper'
                       ? '‹ Voltar para o simulado'
                       : parent.name === 'library'
-                        ? parent.category === 'alphabet'
-                          ? '‹ Kanji'
-                          : parent.category === 'grammar'
-                            ? '‹ Bunpou'
-                            : parent.category === 'exam'
-                              ? '‹ Shiken'
-                              : '‹ Kotoba'
+                        ? language === 'en'
+                          ? `‹ ${languageTabs.find((item) => item.key === parent.category)?.reading}`
+                          : parent.category === 'alphabet'
+                            ? '‹ Kanji'
+                            : parent.category === 'grammar'
+                              ? '‹ Bunpou'
+                              : parent.category === 'exam'
+                                ? '‹ Shiken'
+                                : '‹ Kotoba'
                         : parent.name === 'card-detail'
                           ? '‹ Voltar para o kanji'
                           : parent.name === 'vocabulary-detail'
@@ -322,7 +379,9 @@ export function StudyShell({
                               : parent.name === 'exam-detail'
                                 ? '‹ Voltar para a questão'
                                 : parent.name === 'study-home'
-                                  ? '‹ Benkyou'
+                                  ? language === 'ja'
+                                    ? '‹ Benkyou'
+                                    : '‹ Estudar'
                                   : parent.name === 'study-settings'
                                     ? '‹ Anki'
                                     : '‹ Voltar'}
@@ -560,7 +619,7 @@ export function StudyShell({
           <View style={styles.floatingContainer} pointerEvents="box-none">
             <Pressable
               accessibilityRole="button"
-              accessibilityLabel={`勉強 · Estudar cards ativos: ${studyContext}`}
+              accessibilityLabel={`${language === 'ja' ? '勉強 · ' : ''}Estudar cards ativos: ${studyContext}`}
               accessibilityHint="Abre a configuração de estudo desta categoria e nível."
               onPress={() => dispatch({ type: 'study-library' })}
               style={({ pressed }) => [
@@ -573,7 +632,10 @@ export function StudyShell({
               </View>
               <View>
                 <Text style={styles.floatingTitle}>
-                  勉強<Text style={styles.floatingReading}> Benkyou</Text>
+                  {language === 'ja' ? '勉強' : 'Estudar'}
+                  <Text style={styles.floatingReading}>
+                    {language === 'ja' ? ' Benkyou' : ' Cards'}
+                  </Text>
                 </Text>
                 <Text style={styles.floatingContext}>
                   {studyContext}
@@ -586,7 +648,7 @@ export function StudyShell({
         )}
       </KeyboardAvoidingView>
       <View style={styles.tabs} accessibilityRole="tablist">
-        {tabs.map((item) => (
+        {languageTabs.map((item) => (
           <Pressable
             key={item.key}
             accessibilityRole="tab"

@@ -25,6 +25,7 @@ afterEach(() => vi.restoreAllMocks());
 const paper: PaperInput = {
   title: 'Treino N5 autoral',
   level: 'N5',
+  timingMode: 'jlpt',
   description: 'Prática pessoal',
   source: 'Questões autorais',
   questions: [
@@ -87,6 +88,93 @@ async function setup() {
 }
 
 describe('JLPT practice papers and objective attempts', () => {
+  test('creates untimed papers by default and accepts answers weeks later without changing legacy JLPT deadlines', async () => {
+    const { backend, learner } = await setup();
+    const { timingMode, ...withoutTiming } = paper;
+    void timingMode;
+    const created = await learner.mutation(api.jlpt.create, {
+      paper: withoutTiming,
+    });
+    expect(created.timingMode).toBe('untimed');
+    let attempt = await learner.mutation(api.jlpt.start, {
+      paperId: created._id,
+    });
+    expect(attempt.blockDeadlineAt).toBeUndefined();
+    const clock = vi
+      .spyOn(Date, 'now')
+      .mockReturnValue(attempt.startedAt + 30 * 86_400_000);
+    attempt = await learner.mutation(api.jlpt.answer, {
+      attemptId: attempt._id,
+      expectedRevision: attempt.revision,
+      questionId: 'vocab',
+      choice: 1,
+      flagged: false,
+    });
+    attempt = await learner.mutation(api.jlpt.advance, {
+      attemptId: attempt._id,
+      expectedRevision: attempt.revision,
+    });
+    expect(attempt.blockDeadlineAt).toBeUndefined();
+    expect(attempt.status).toBe('active');
+    await learner.mutation(api.jlpt.finish, {
+      attemptId: attempt._id,
+      expectedRevision: attempt.revision,
+    });
+    clock.mockRestore();
+    const legacy = await learner.mutation(api.jlpt.create, { paper });
+    await backend.run((ctx) =>
+      ctx.db.patch('jlptPapers', legacy._id, { timingMode: undefined }),
+    );
+    const oldAttempt = await learner.mutation(api.jlpt.start, {
+      paperId: legacy._id,
+    });
+    expect(oldAttempt.blockDeadlineAt! - oldAttempt.startedAt).toBe(
+      20 * 60_000,
+    );
+    await learner.mutation(api.jlpt.update, {
+      id: legacy._id,
+      patch: { timingMode: 'untimed' },
+      expectedContentVersion: legacy.contentVersion,
+    });
+    expect(
+      (await learner.query(api.jlpt.getAttempt, { id: oldAttempt._id }))
+        ?.blockDeadlineAt,
+    ).toBe(oldAttempt.blockDeadlineAt);
+    expect(
+      (await learner.query(api.jlpt.get, { id: legacy._id }))?.timingMode,
+    ).toBe('untimed');
+  });
+
+  test('authorship defaults to untimed without breaking old receipts or explicit JLPT mode', async () => {
+    const { backend, owner } = await setup();
+    const { timingMode, ...withoutTiming } = paper;
+    void timingMode;
+    const input = { clientKey: 'untimed-retry-001', paper: withoutTiming };
+    const created = await backend.run((ctx) =>
+      createShikenForOwner(ctx, owner._id, input),
+    );
+    expect(created.timingMode).toBe('untimed');
+    expect(
+      (await backend.run((ctx) => createShikenForOwner(ctx, owner._id, input)))
+        ._id,
+    ).toBe(created._id);
+    // A receipt from before timingMode existed still matches its original omitted field.
+    await backend.run((ctx) =>
+      ctx.db.patch('jlptPapers', created._id, { timingMode: undefined }),
+    );
+    expect(
+      (await backend.run((ctx) => createShikenForOwner(ctx, owner._id, input)))
+        ._id,
+    ).toBe(created._id);
+    const timed = await backend.run((ctx) =>
+      createShikenForOwner(ctx, owner._id, {
+        clientKey: 'timed-retry-001',
+        paper,
+      }),
+    );
+    expect(timed.timingMode).toBe('jlpt');
+  });
+
   test('creates authoring requests idempotently against normalized original content after edits and archival', async () => {
     const { backend, owner, learner } = await setup();
     const input = { clientKey: 'authored-paper-001', paper };
@@ -525,7 +613,7 @@ describe('JLPT practice papers and objective attempts', () => {
       answerAttempt(
         restored,
         { questionId: 'vocab', choice: 0, flagged: false },
-        restored.blockDeadlineAt,
+        restored.blockDeadlineAt!,
       ),
     ).toThrow('TIME_EXPIRED');
     state = advanceAttempt(restored, 5_000_000);
@@ -548,7 +636,7 @@ describe('JLPT practice papers and objective attempts', () => {
       5_000_003,
     );
     state = advanceAttempt(state, 5_000_004);
-    state = advanceAttempt(state, state.blockDeadlineAt);
+    state = advanceAttempt(state, state.blockDeadlineAt!);
     const summary = summarizeAttempt(state);
     expect(summary).toMatchObject({
       total: 4,
@@ -795,7 +883,7 @@ describe('JLPT practice papers and objective attempts', () => {
       expectedRevision: 1,
     });
     expect(advanced).toMatchObject({ blockIndex: 1, revision: 2 });
-    expect(advanced.blockDeadlineAt - advanced.blockStartedAt).toBe(
+    expect(advanced.blockDeadlineAt! - advanced.blockStartedAt).toBe(
       40 * 60_000,
     );
   });

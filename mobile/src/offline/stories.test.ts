@@ -11,6 +11,25 @@ import { OfflineEngine, type Reply } from './engine';
 import { applyLocal, clone, emptyData, type Data, type Saved } from './model';
 import { mergeStoryCache, mergeStoryProgress } from './stories';
 
+it('retains downloaded English readings when a newer Japanese catalogue already fills the cache', () => {
+  const previous = data(
+    Array.from({ length: 100 }, (_, index) =>
+      story(`japanese-${index}`, 100 + index),
+    ),
+  );
+  const downloaded = data([
+    { ...story('english-older', 1), language: 'en', level: '3' },
+  ]);
+  mergeStoryCache(downloaded, previous);
+  expect(downloaded.stories).toHaveLength(100);
+  expect(
+    downloaded.stories?.find((item) => item.id === 'english-older'),
+  ).toMatchObject({ language: 'en', level: '3' });
+  expect(downloaded.stories?.some((item) => item.id === 'japanese-0')).toBe(
+    false,
+  );
+});
+
 function story(id = 'story-one', createdAt = 1): StoryRecord {
   return {
     id,
@@ -659,4 +678,65 @@ describe('stories offline', () => {
     expect(merged.answers).toHaveLength(2);
     expect(merged.updatedAt).toBe(60);
   });
+});
+
+it('accepts the selected cloud edition for an open conflicted story while retaining another pending reader', async () => {
+  const first = { ...story('review-a'), contentVersion: 1 };
+  const second = { ...story('review-b'), contentVersion: 1 };
+  const h = harness(data([first, second]));
+  await h.engine.load();
+  const releaseA = h.engine.retainStory(first.id);
+  const releaseB = h.engine.retainStory(second.id);
+  await answer(h.engine, 'q1', 'b', first.id);
+  await answer(h.engine, 'q1', 'b', second.id);
+  await h.engine.synchronizePending(
+    async (_id, command) => {
+      if ('storyId' in command && command.storyId === first.id)
+        throw { data: { code: 'CONFLICT', message: 'A edição mudou.' } };
+      throw new Error('Temporary network failure');
+    },
+    () => true,
+  );
+  const latestA = {
+    ...first,
+    contentVersion: 2,
+    updatedAt: 200,
+    title: 'Nova edição A',
+  };
+  const latestB = {
+    ...second,
+    contentVersion: 2,
+    updatedAt: 200,
+    title: 'Nova edição B',
+  };
+  const cloud = data([latestA, latestB]);
+  cloud.storyProgress = [latestA, latestB].map((record) =>
+    applyStoryProgress(record, null, {
+      type: 'answer',
+      questionId: 'q1',
+      optionId: 'a',
+      occurredAt: 200,
+      contentVersion: 2,
+    }),
+  );
+  await h.engine.resolveConflict('cloud', async () => clone(cloud));
+  const state = h.engine.getSnapshot();
+  expect(
+    state.data!.stories!.find((s) => s.id === first.id)?.contentVersion,
+  ).toBe(2);
+  expect(progress(h.engine, first.id)).toMatchObject({
+    contentVersion: 2,
+    answers: [{ questionId: 'q1', optionId: 'a' }],
+  });
+  expect(
+    state.data!.stories!.find((s) => s.id === second.id)?.contentVersion,
+  ).toBe(1);
+  expect(progress(h.engine, second.id)?.answers[0].optionId).toBe('b');
+  expect(state.saved!.queue).toHaveLength(1);
+  expect(state.saved!.queue[0].command).toMatchObject({ storyId: second.id });
+  const restarted = h.restart();
+  await restarted.load();
+  expect(progress(restarted, second.id)?.answers[0].optionId).toBe('b');
+  releaseA();
+  releaseB();
 });

@@ -8,6 +8,10 @@ import type {
 } from '../backend/convex/examValidators';
 import { fail, normalizedSearch } from './alphabetContent';
 import { normalizeFilters, type VocabularyFilters } from './vocabularyContent';
+import {
+  matchesContentLevel,
+  normalizeClassifications,
+} from './contentLanguages';
 
 export { normalizeFilters };
 export type ExamContent = Infer<typeof examContentValidator>;
@@ -67,25 +71,12 @@ function alternatives(values: string[]) {
   );
 }
 
-function classifications(values: ExamCreateInput['classifications']) {
-  if (values.length > 16) fail('VALIDATION', 'Máximo de 16 classificações.');
-  const normalized = values.map(({ scheme, level }) => ({
-    scheme: text(scheme, 'Classificação', 32).toLowerCase(),
-    level: text(level, 'Nível', 32).toUpperCase(),
-  }));
-  if (
-    normalized.some(
-      ({ scheme, level }) => scheme === 'jlpt' && !/^N[1-5]$/.test(level),
-    )
-  )
-    fail('VALIDATION', 'Nível JLPT deve ser N1 a N5.');
-  if (!normalized.some(({ scheme }) => scheme === 'jlpt'))
-    fail('VALIDATION', 'Informe ao menos um nível JLPT desta questão.');
-  return [
-    ...new Map(
-      normalized.map((item) => [`${item.scheme}:${item.level}`, item]),
-    ).values(),
-  ];
+function classifications(
+  values: ExamCreateInput['classifications'],
+  language?: string,
+  required = false,
+) {
+  return normalizeClassifications(values, language, required);
 }
 
 /** Faces are always derived, preventing stale custom fronts or exposed answers. */
@@ -106,7 +97,11 @@ export function normalizeContent(input: ExamCreateInput): ExamContent {
     explanation,
     alternatives: choices,
     sortKey: '',
-    classifications: classifications(input.classifications),
+    classifications: classifications(
+      input.classifications,
+      input.language,
+      true,
+    ),
     ...(input.examReference?.trim()
       ? {
           examReference: text(
@@ -200,13 +195,7 @@ export function matchesFilters(card: ExamContent, filters: ExamFilters) {
       !card.language.startsWith(`${filters.language}-`))
   )
     return false;
-  if (
-    filters.level &&
-    !card.classifications.some(
-      ({ scheme, level }) => scheme === 'jlpt' && level === filters.level,
-    )
-  )
-    return false;
+  if (!matchesContentLevel(card, filters)) return false;
   const terms = [
     ...(filters.query ? normalizedSearch(filters.query).split(/\s+/) : []),
     ...(filters.terms?.map(normalizedSearch) ?? []),

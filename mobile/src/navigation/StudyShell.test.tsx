@@ -84,16 +84,17 @@ vi.mock('../stories/StoriesScreen', () => ({
   StoriesScreen: 'StoriesScreen',
 }));
 vi.mock('../stories/StoryReader', () => ({ StoryReader: 'StoryReader' }));
-vi.mock('./SettingsControl', () => ({ SettingsControl: 'SettingsControl' }));
 vi.mock('./SyncStatus', () => ({ SyncStatus: 'SyncStatus' }));
+vi.mock('../languages/LanguageControl', () => ({
+  LanguageControl: 'LanguageControl',
+}));
 
 let status: {
   online: boolean;
-  offlineMode: boolean;
-  switchingMode: boolean;
   resetVersion: number;
   syncing: boolean;
   refresh: () => Promise<void>;
+  requestCatalogRefresh: () => void;
 };
 let tree: ReactTestRenderer;
 const props: ComponentProps<typeof StudyShell> = {
@@ -104,11 +105,10 @@ beforeEach(() => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
   status = {
     online: true,
-    offlineMode: false,
-    switchingMode: false,
     resetVersion: 0,
     syncing: false,
     refresh: vi.fn(async () => {}),
+    requestCatalogRefresh: vi.fn(),
   };
   alert.mockClear();
 });
@@ -422,33 +422,26 @@ async function mount(environment = 'development') {
   });
 }
 
-test.each([
-  { online: false, offlineMode: false, switchingMode: false },
-  { online: true, offlineMode: true, switchingMode: false },
-  { online: true, offlineMode: false, switchingMode: true },
-])(
-  'library and exam editors require connected online mode (%o)',
-  async (mode) => {
-    status = { ...status, ...mode };
-    await mount();
-    for (const category of ['alphabet', 'vocabulary', 'grammar', 'exam']) {
-      await act(async () => {
-        screen('LibraryScreen').props.onCreate(category);
-      });
-      expect(screen('LibraryScreen')).toBeDefined();
-    }
+test('library and exam editors require connected online mode', async () => {
+  status.online = false;
+  await mount();
+  for (const category of ['alphabet', 'vocabulary', 'grammar', 'exam']) {
     await act(async () => {
-      tree.root
-        .findByProps({ accessibilityLabel: '試験 · Shiken' })
-        .props.onPress();
+      screen('LibraryScreen').props.onCreate(category);
     });
-    await act(async () => {
-      screen('JlptHomeScreen').props.onCreate();
-    });
-    expect(screen('JlptHomeScreen')).toBeDefined();
-    expect(alert).toHaveBeenCalledTimes(5);
-  },
-);
+    expect(screen('LibraryScreen')).toBeDefined();
+  }
+  await act(async () => {
+    tree.root
+      .findByProps({ accessibilityLabel: '試験 · Shiken' })
+      .props.onPress();
+  });
+  await act(async () => {
+    screen('JlptHomeScreen').props.onCreate();
+  });
+  expect(screen('JlptHomeScreen')).toBeDefined();
+  expect(alert).toHaveBeenCalledTimes(5);
+});
 
 test('losing connectivity keeps an already-open editor mounted with its draft', async () => {
   await mount();
@@ -470,7 +463,7 @@ test('losing connectivity keeps an already-open editor mounted with its draft', 
   expect(alert).not.toHaveBeenCalled();
 });
 
-test('settings stay reachable inside an immersive study session', async () => {
+test('sync details stay reachable inside an immersive study session', async () => {
   await mount();
   await act(async () => {
     tree.root
@@ -482,12 +475,92 @@ test('settings stay reachable inside an immersive study session', async () => {
     screen('StudySettings').props.onStart('session');
   });
   expect(screen('StudySession')).toBeDefined();
-  expect(screen('SettingsControl')).toBeDefined();
   expect(screen('SyncStatus')).toBeDefined();
   expect(screen('ScrollView').props.refreshControl).toBeUndefined();
   expect(
     screen('ScrollView').findAllByType('SyncStatus' as never),
   ).toHaveLength(0);
+});
+
+test('opening quests requests fresh content without requiring a pull or moving the scroll', async () => {
+  await mount();
+  const automatic = vi.mocked(status.requestCatalogRefresh);
+  automatic.mockClear();
+  await act(async () => screen('QuestsEntry').props.onPress());
+  const scroll = screen('ScrollView');
+  expect(screen('QuestsScreen')).toBeDefined();
+  expect(automatic).toHaveBeenCalledOnce();
+  expect(status.refresh).not.toHaveBeenCalled();
+  expect(scroll.props.refreshControl.props.refreshing).toBe(false);
+  status = { ...status, syncing: true };
+  await act(async () => {
+    tree.update(
+      <AppEnvironment environment="development">
+        <EnvironmentFrame>
+          <StudyShell {...props} />
+        </EnvironmentFrame>
+      </AppEnvironment>,
+    );
+  });
+  expect(automatic).toHaveBeenCalledOnce();
+  expect(screen('ScrollView')).toBe(scroll);
+  expect(scroll.props.refreshControl.props.refreshing).toBe(false);
+});
+
+test('entering a catalog refreshes once while changing search filters does not', async () => {
+  await mount();
+  expect(status.requestCatalogRefresh).toHaveBeenCalledOnce();
+  await act(async () => {
+    screen('LibraryScreen').props.onFiltersChange({
+      ...screen('LibraryScreen').props.filters,
+      query: '山',
+      level: 'N4',
+    });
+  });
+  expect(status.requestCatalogRefresh).toHaveBeenCalledOnce();
+  await act(async () => {
+    tree.root
+      .findByProps({ accessibilityLabel: 'ことば · Kotoba' })
+      .props.onPress();
+  });
+  expect(status.requestCatalogRefresh).toHaveBeenCalledTimes(2);
+});
+
+test('returning from a quest refreshes its list, without refreshing during the activity', async () => {
+  await mount();
+  await act(async () => screen('QuestsEntry').props.onPress());
+  const automatic = vi.mocked(status.requestCatalogRefresh);
+  automatic.mockClear();
+  await act(async () =>
+    screen('QuestsScreen').props.onStarted('quest-one', {
+      kind: 'study',
+      sessionId: 'selected-session',
+    }),
+  );
+  expect(automatic).not.toHaveBeenCalled();
+  await act(async () => screen('QuestRunner').props.onExit());
+  expect(automatic).toHaveBeenCalledOnce();
+  expect(screen('QuestsScreen')).toBeDefined();
+  expect(status.refresh).not.toHaveBeenCalled();
+});
+
+test('opening stories refreshes the catalog, while reading does not', async () => {
+  await mount();
+  await act(async () =>
+    tree.root
+      .findByProps({ accessibilityLabel: '勉強 · Benkyou' })
+      .props.onPress(),
+  );
+  const automatic = vi.mocked(status.requestCatalogRefresh);
+  automatic.mockClear();
+  await act(async () => screen('StoriesEntry').props.onPress());
+  expect(automatic).toHaveBeenCalledOnce();
+  await act(async () => screen('StoriesScreen').props.onOpen('story-one'));
+  expect(screen('StoryReader')).toBeDefined();
+  expect(automatic).toHaveBeenCalledOnce();
+  await act(async () => screen('StoryReader').props.onExit());
+  expect(screen('StoriesScreen')).toBeDefined();
+  expect(automatic).toHaveBeenCalledTimes(2);
 });
 
 test('sync status stays in the toolbar and background work does not show pull-to-refresh loading', async () => {
@@ -593,21 +666,14 @@ test('pulling the catalog waits for refresh, ignores duplicate pulls and ends qu
   expect(alert).not.toHaveBeenCalled();
 });
 
-test.each([
-  { online: false, offlineMode: false, switchingMode: false },
-  { online: true, offlineMode: true, switchingMode: false },
-  { online: true, offlineMode: false, switchingMode: true },
-])(
-  'pull-to-refresh respects connectivity and the offline choice (%o)',
-  async (mode) => {
-    status = { ...status, ...mode };
-    await mount();
-    const refresh = screen('ScrollView').props.refreshControl;
-    expect(refresh.props.enabled).toBe(false);
-    await act(async () => refresh.props.onRefresh());
-    expect(status.refresh).not.toHaveBeenCalled();
-  },
-);
+test('pull-to-refresh respects connectivity', async () => {
+  status.online = false;
+  await mount();
+  const refresh = screen('ScrollView').props.refreshControl;
+  expect(refresh.props.enabled).toBe(false);
+  await act(async () => refresh.props.onRefresh());
+  expect(status.refresh).not.toHaveBeenCalled();
+});
 
 test('refresh gesture belongs to catalogs, not editors or study and exam interactions', async () => {
   await mount();

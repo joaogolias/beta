@@ -4,6 +4,7 @@ import { createForOwner, requirePaper } from './jlptDomain';
 import {
   jlptFail,
   normalizePaper,
+  paperTimingMode,
   validateReady,
   utf8Length,
   type PaperInput,
@@ -111,8 +112,10 @@ export async function getShikenContentForOwner(
   const next = questionOffset + questions.length;
   return {
     id: paper._id,
+    ...(paper.language ? { language: paper.language } : {}),
     title: paper.title,
     level: paper.level,
+    timingMode: paperTimingMode(paper),
     ...(paper.description !== undefined
       ? { description: paper.description }
       : {}),

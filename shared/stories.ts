@@ -1,5 +1,7 @@
+import type { ProficiencyLevel, StudyLanguage } from './languages';
+
 export const STORY_LEVELS = ['N5', 'N4', 'N3', 'N2', 'N1'] as const;
-export type StoryLevel = (typeof STORY_LEVELS)[number];
+export type StoryLevel = ProficiencyLevel;
 export type StorySegment = { text: string; reading?: string };
 export type StoryParagraph = {
   id: string;
@@ -14,6 +16,8 @@ export type StoryQuestion = {
   explanation?: string;
 };
 export type StoryContent = {
+  /** Older stories without this field are Japanese. */
+  language?: StudyLanguage;
   title: string;
   level: StoryLevel;
   paragraphs: StoryParagraph[];
@@ -51,6 +55,7 @@ export type StoryAction = { contentVersion?: number; questId?: string } & (
 );
 export type StorySummary = {
   id: string;
+  language?: StudyLanguage;
   contentVersion?: number;
   title: string;
   level: StoryLevel;
@@ -94,6 +99,7 @@ export function storySummary(
     id: story.id,
     contentVersion: story.contentVersion ?? 1,
     title: story.title,
+    language: story.language ?? 'ja',
     level: story.level,
     paragraphCount: story.paragraphs.length,
     questionCount: story.questions.length,

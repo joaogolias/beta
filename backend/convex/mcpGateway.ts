@@ -44,11 +44,16 @@ import {
   storyCreateFields,
   storyUpdateFields,
   storyLevelValidator,
+  storyLanguageValidator,
   storyStatusValidator,
 } from './storiesValidators';
 import { questCreateValidator, questStatusValidator } from './questsValidators';
 import * as shiken from './jlptDomain';
-import { jlptLevelValidator, jlptPaperValidator } from './jlptValidators';
+import {
+  paperLevelValidator,
+  paperLanguageValidator,
+  jlptPaperValidator,
+} from './jlptValidators';
 import {
   createShikenForOwner,
   getShikenContentForOwner,
@@ -323,6 +328,7 @@ export const cancelQuest = internalMutation({
 
 export const studyProgress = internalQuery({
   args: {
+    language: v.optional(paperLanguageValidator),
     tokenIdentifier: v.string(),
     category: v.union(
       v.literal('all'),
@@ -330,7 +336,7 @@ export const studyProgress = internalQuery({
       v.literal('vocabulary'),
       v.literal('grammar'),
     ),
-    level: v.optional(jlptLevelValidator),
+    level: v.optional(paperLevelValidator),
     archived: v.boolean(),
     weakLimit: v.number(),
   },
@@ -348,13 +354,14 @@ export const studyProgress = internalQuery({
 
 export const studyCards = internalQuery({
   args: {
+    language: v.optional(paperLanguageValidator),
     tokenIdentifier: v.string(),
     category: v.union(
       v.literal('alphabet'),
       v.literal('vocabulary'),
       v.literal('grammar'),
     ),
-    level: v.optional(jlptLevelValidator),
+    level: v.optional(paperLevelValidator),
     archived: v.boolean(),
     paginationOpts: paginationOptsValidator,
   },
@@ -376,8 +383,9 @@ export const studyCards = internalQuery({
 
 export const searchShikenPapers = internalQuery({
   args: {
+    language: v.optional(paperLanguageValidator),
     tokenIdentifier: v.string(),
-    level: v.optional(jlptLevelValidator),
+    level: v.optional(paperLevelValidator),
     archived: v.boolean(),
     query: v.optional(v.string()),
     paginationOpts: paginationOptsValidator,
@@ -440,9 +448,10 @@ export const getShikenPaperContent = internalQuery({
 
 export const shikenHistory = internalQuery({
   args: {
+    language: v.optional(paperLanguageValidator),
     tokenIdentifier: v.string(),
     paperId: v.optional(v.string()),
-    level: v.optional(jlptLevelValidator),
+    level: v.optional(paperLevelValidator),
     status: v.union(
       v.literal('all'),
       v.literal('active'),
@@ -452,13 +461,21 @@ export const shikenHistory = internalQuery({
   },
   handler: async (
     ctx,
-    { tokenIdentifier, paperId: requestedPaper, level, status, paginationOpts },
+    {
+      tokenIdentifier,
+      language,
+      paperId: requestedPaper,
+      level,
+      status,
+      paginationOpts,
+    },
   ) => {
     if (paginationOpts.numItems > 25)
       fail('VALIDATION', 'Consulte até 25 tentativas por página.');
     const owner = await ownerForIdentity(ctx, tokenIdentifier);
     const page = owner
       ? await shiken.historyForOwner(ctx, owner._id, {
+          ...(language ? { language } : {}),
           ...(requestedPaper ? { paperId: paperId(ctx, requestedPaper) } : {}),
           paginationOpts,
         })
@@ -505,6 +522,7 @@ export const listStories = internalQuery({
   args: {
     tokenIdentifier: v.string(),
     paginationOpts: paginationOptsValidator,
+    language: v.optional(storyLanguageValidator),
     level: v.optional(storyLevelValidator),
     status: v.optional(v.union(v.literal('all'), storyStatusValidator)),
     archived: v.optional(v.boolean()),

@@ -29,18 +29,11 @@ export function useOfflineStatus() {
   );
   return { ...state.status, ...context };
 }
-/** Study controls can write locally only after offline mode was accepted. */
-export function useConvexConnectionState() {
-  const { ready, online, offlineMode, switchingMode } = useOfflineStatus();
-  return {
-    isWebSocketConnected: ready && !switchingMode && (online || offlineMode),
-  };
-}
 export function useQuery<Query extends FunctionReference<'query'>>(
   reference: Query,
   args: FunctionArgs<Query> | 'skip',
 ): FunctionReturnType<Query> | undefined {
-  const { engine, online, offlineMode } = useOfflineContext();
+  const { engine, online } = useOfflineContext();
   const state = useSyncExternalStore(
     engine.subscribe,
     engine.getSnapshot,
@@ -59,7 +52,6 @@ export function useQuery<Query extends FunctionReference<'query'>>(
     api.jlpt.getAttempt,
     attemptId &&
       online &&
-      !offlineMode &&
       state.status.pending === 0 &&
       !attemptId.startsWith('local:') &&
       !state.data?.jlptAttempts?.some((attempt) => attempt._id === attemptId)
@@ -98,7 +90,7 @@ export function usePaginatedQuery<Query extends Paginated>(
   args: Omit<FunctionArgs<Query>, 'paginationOpts'> | 'skip',
   options: { initialNumItems: number },
 ) {
-  const { engine, online, offlineMode } = useOfflineContext();
+  const { engine, online } = useOfflineContext();
   const state = useSyncExternalStore(
     engine.subscribe,
     engine.getSnapshot,
@@ -113,7 +105,6 @@ export function usePaginatedQuery<Query extends Paginated>(
   const remoteHistory =
     name === 'study:history' &&
     online &&
-    !offlineMode &&
     state.status.pending === 0 &&
     historyCard !== null &&
     !historyCard.startsWith('local:');
@@ -141,24 +132,22 @@ export function usePaginatedQuery<Query extends Paginated>(
     name === 'jlpt:history' &&
     args !== 'skip' &&
     online &&
-    !offlineMode &&
     state.status.pending === 0 &&
     (!paperId || !paperId.startsWith('local:'));
   const jlptHistory = useRemotePages(
     api.jlpt.history,
     remoteJlptHistory
-      ? paperId
-        ? { paperId: paperId as Id<'jlptPapers'> }
-        : {}
+      ? {
+          ...(paperId ? { paperId: paperId as Id<'jlptPapers'> } : {}),
+          ...('language' in args
+            ? { language: args.language as 'ja' | 'en' }
+            : {}),
+        }
       : 'skip',
     options,
   );
   const remoteQuestHistory =
-    name === 'quests:list' &&
-    args !== 'skip' &&
-    online &&
-    !offlineMode &&
-    state.status.pending === 0;
+    name === 'quests:list' && args !== 'skip' && online;
   const questHistory = useRemotePages(
     api.quests.list,
     remoteQuestHistory
@@ -229,21 +218,13 @@ export function useMutation<Mutation extends FunctionReference<'mutation'>>(
   reference: Mutation,
 ) {
   const client = useConvex();
-  const {
-    engine,
-    retry,
-    flushPending,
-    online,
-    offlineMode,
-    switchingMode,
-    assertCanEditLibrary,
-  } = useOfflineContext();
+  const { engine, retry, flushPending, online, assertCanEditLibrary } =
+    useOfflineContext();
   const name = getFunctionName(reference);
   return useCallback(
     async (
       args: FunctionArgs<Mutation>,
     ): Promise<FunctionReturnType<Mutation>> => {
-      if (switchingMode) throw new Error('Aguarde a mudança de modo terminar.');
       const contentMutation =
         /^(alphabet|vocabulary|grammar|exams|jlpt):(create|update|archive|restore)$/.test(
           name,
@@ -274,15 +255,11 @@ export function useMutation<Mutation extends FunctionReference<'mutation'>>(
         await engine.acceptRemoteContent(value as Card | Doc<'jlptPapers'>);
         return value;
       }
-      if (!online && !offlineMode)
-        throw new Error(
-          'Sem internet. Ative o modo offline nas configurações para continuar estudando.',
-        );
       const retained: (() => void)[] = [];
       try {
         let completedReading:
           { kind: 'story'; storyId: string; questId: string } | undefined;
-        if (name === 'quests:start' && online && !offlineMode) {
+        if (name === 'quests:start') {
           const fetched = new Set<string>();
           while (true) {
             const state = engine.getSnapshot();
@@ -300,15 +277,54 @@ export function useMutation<Mutation extends FunctionReference<'mutation'>>(
                 command.storyId === storyId &&
                 command.questId === quest.id,
             );
-            if (!storyId || pending || fetched.has(storyId)) break;
+            if (!storyId || fetched.has(storyId)) break;
+            const downloaded =
+              state.data?.stories?.find(
+                (story) => story.id === storyId && story.questId === quest.id,
+              ) ??
+              state.data?.stories?.find(
+                (story) => story.id === storyId && !story.questId,
+              );
+            if (downloaded) {
+              // The saved edition is sufficient to begin, even while pending
+              // answers are being uploaded or the connection is returning.
+              retained.push(engine.retainStory(storyId, quest.id));
+              if (!downloaded.questId)
+                retained.push(engine.retainStory(storyId));
+              break;
+            }
+            if (pending) break;
+            if (!online)
+              throw new Error(
+                'Esta história ainda não foi baixada. Conecte uma vez para prepará-la neste aparelho.',
+              );
             fetched.add(storyId);
             retained.push(engine.retainStory(storyId, quest.id));
-            // Download just the chosen reading, which can be outside the recent
-            // catalogue. Keep it cached until the start has entered the journal.
-            const reading = await client.query(api.stories.get, {
-              id: storyId as Id<'stories'>,
-              questId: quest.id as Id<'quests'>,
-            });
+            // Fetch only a missing reading, including older exact quest targets.
+            // A failed connection must offer a retry instead of hanging start.
+            let timeout: ReturnType<typeof setTimeout> | undefined;
+            let reading: FunctionReturnType<typeof api.stories.get>;
+            try {
+              reading = await Promise.race([
+                client.query(api.stories.get, {
+                  id: storyId as Id<'stories'>,
+                  questId: quest.id as Id<'quests'>,
+                }),
+                new Promise<never>((_, reject) => {
+                  timeout = setTimeout(
+                    () =>
+                      reject(
+                        new Error(
+                          'A conexão demorou ao baixar esta história. Tente novamente quando houver internet.',
+                        ),
+                      ),
+                    8_000,
+                  );
+                }),
+              ]);
+            } finally {
+              if (timeout) clearTimeout(timeout);
+            }
             if (!reading)
               throw new Error(
                 'A história escolhida para esta quest não está disponível.',
@@ -332,7 +348,7 @@ export function useMutation<Mutation extends FunctionReference<'mutation'>>(
         const value =
           completedReading ??
           (await engine.mutate(name, args as Record<string, unknown>));
-        if (!offlineMode) retry();
+        if (online) retry();
         return value as FunctionReturnType<Mutation>;
       } finally {
         for (const release of retained) release();
@@ -342,12 +358,10 @@ export function useMutation<Mutation extends FunctionReference<'mutation'>>(
       client,
       engine,
       name,
-      offlineMode,
       online,
       reference,
       flushPending,
       retry,
-      switchingMode,
       assertCanEditLibrary,
     ],
   );

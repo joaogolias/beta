@@ -5,7 +5,8 @@ import { requireOwner } from './alphabetDomain';
 import * as domain from './jlptDomain';
 import {
   jlptAnswerFields,
-  jlptLevelValidator,
+  paperLevelValidator,
+  paperLanguageValidator,
   jlptPaperValidator,
   jlptPatchValidator,
 } from './jlptValidators';
@@ -47,7 +48,8 @@ export const restore = mutation({
 });
 export const search = query({
   args: {
-    level: v.optional(jlptLevelValidator),
+    language: v.optional(paperLanguageValidator),
+    level: v.optional(paperLevelValidator),
     query: v.optional(v.string()),
     archived: v.optional(v.boolean()),
     paginationOpts: paginationOptsValidator,
@@ -100,8 +102,12 @@ export const finish = mutation({
     ),
 });
 export const active = query({
-  args: {},
-  handler: async (ctx) => domain.activeForOwner(ctx, await requireOwner(ctx)),
+  args: {
+    language: v.optional(paperLanguageValidator),
+    questId: v.optional(v.id('quests')),
+  },
+  handler: async (ctx, { language, questId }) =>
+    domain.activeForOwner(ctx, await requireOwner(ctx), language, questId),
 });
 export const getAttempt = query({
   args: { id: v.id('jlptAttempts') },
@@ -110,6 +116,7 @@ export const getAttempt = query({
 });
 export const history = query({
   args: {
+    language: v.optional(paperLanguageValidator),
     paperId: v.optional(v.id('jlptPapers')),
     paginationOpts: paginationOptsValidator,
   },

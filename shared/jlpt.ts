@@ -1,6 +1,13 @@
 import { ConvexError } from 'convex/values';
+import {
+  getContentLanguage,
+  getStudyLanguage,
+  type ProficiencyLevel,
+  type StudyLanguage,
+} from './languages';
 
 export type JlptLevel = 'N1' | 'N2' | 'N3' | 'N4' | 'N5';
+export type PaperLevel = ProficiencyLevel;
 export type JlptSkill = 'vocabulary' | 'grammar' | 'reading' | 'listening';
 export type JlptQuestion = {
   id: string;
@@ -15,15 +22,19 @@ export type JlptQuestion = {
   imageUrl?: string;
 };
 export type PaperInput = {
+  language?: StudyLanguage;
   title: string;
-  level: JlptLevel;
+  level: PaperLevel;
+  timingMode?: 'untimed' | 'jlpt';
   description?: string;
   source?: string;
   questions: JlptQuestion[];
 };
 export type PaperPatch = {
+  language?: StudyLanguage;
   title?: string;
-  level?: JlptLevel;
+  level?: PaperLevel;
+  timingMode?: 'untimed' | 'jlpt';
   description?: string | null;
   source?: string | null;
   questions?: JlptQuestion[];
@@ -40,7 +51,7 @@ export type AttemptState = {
   blockIndex: number;
   startedAt: number;
   blockStartedAt: number;
-  blockDeadlineAt: number;
+  blockDeadlineAt?: number;
   lastActionAt: number;
   completedAt?: number;
   revision: number;
@@ -69,6 +80,32 @@ export const SKILL_LABELS: Record<JlptSkill, string> = {
 // https://www.jlpt.jp/e/guideline/testsections.html
 export const JLPT_STRUCTURE_SOURCE =
   'https://www.jlpt.jp/e/guideline/testsections.html';
+export const TOEFL_STRUCTURE_SOURCE =
+  'https://www.ets.org/toefl/test-takers/ibt/scores/understand-scores.html';
+export const TOEFL_QUESTION_KINDS = [
+  {
+    value: 'toefl_vocabulary',
+    label: 'Vocabulário acadêmico',
+    skill: 'vocabulary',
+  },
+  { value: 'toefl_grammar', label: 'Uso do inglês', skill: 'grammar' },
+  { value: 'toefl_reading', label: 'Compreensão de leitura', skill: 'reading' },
+  {
+    value: 'toefl_listening',
+    label: 'Compreensão de escuta',
+    skill: 'listening',
+  },
+] as const;
+export function skillLabel(skill: JlptSkill, language: StudyLanguage = 'ja') {
+  return language === 'ja'
+    ? SKILL_LABELS[skill]
+    : {
+        vocabulary: 'Vocabulário',
+        grammar: 'Gramática',
+        reading: 'Reading · Leitura',
+        listening: 'Listening · Escuta',
+      }[skill];
+}
 export const QUESTION_KINDS: {
   value: string;
   label: string;
@@ -202,12 +239,31 @@ export const QUESTION_KINDS: {
     levels: ['N2', 'N1'],
   },
 ];
-export function kindsFor(level: JlptLevel, skill: JlptSkill) {
+export function kindsFor(level: PaperLevel, skill: JlptSkill) {
+  if (!level.startsWith('N'))
+    return TOEFL_QUESTION_KINDS.filter((item) => item.skill === skill).map(
+      ({ value, label }) => ({ value, label }),
+    );
   return QUESTION_KINDS.filter(
-    (item) => item.skill === skill && item.levels.includes(level),
+    (item) => item.skill === skill && item.levels.includes(level as JlptLevel),
   ).map(({ value, label }) => ({ value, label }));
 }
-export function blocksForLevel(level: JlptLevel): JlptBlock[] {
+export function blocksForLevel(level: PaperLevel): JlptBlock[] {
+  if (!level.startsWith('N'))
+    return [
+      {
+        id: 'reading',
+        title: 'Reading · Leitura e uso do inglês',
+        skills: ['vocabulary', 'grammar', 'reading'],
+        minutes: 0,
+      },
+      {
+        id: 'listening',
+        title: 'Listening · Escuta',
+        skills: ['listening'],
+        minutes: 0,
+      },
+    ];
   if (level === 'N1' || level === 'N2')
     return [
       {
@@ -223,7 +279,9 @@ export function blocksForLevel(level: JlptLevel): JlptBlock[] {
         minutes: level === 'N1' ? 55 : 50,
       },
     ];
-  const times = { N3: [30, 70, 40], N4: [25, 55, 35], N5: [20, 40, 30] }[level];
+  const times = { N3: [30, 70, 40], N4: [25, 55, 35], N5: [20, 40, 30] }[
+    level as 'N3' | 'N4' | 'N5'
+  ];
   if (!times) jlptFail('VALIDATION', 'Nível JLPT inválido.');
   return [
     {
@@ -279,8 +337,33 @@ export function utf8Length(value: string) {
   return bytes;
 }
 export function normalizePaper(input: PaperInput): PaperInput {
-  if (!JLPT_LEVELS.includes(input.level))
-    jlptFail('VALIDATION', 'Nível JLPT deve ser N1 a N5.');
+  const language = getContentLanguage(input);
+  if (input.language !== undefined && !['ja', 'en'].includes(input.language))
+    jlptFail('VALIDATION', 'Idioma do simulado inválido.');
+  if (
+    !(getStudyLanguage(language).levels as readonly string[]).includes(
+      input.level,
+    )
+  )
+    jlptFail(
+      'VALIDATION',
+      language === 'ja'
+        ? 'Nível JLPT deve ser N1 a N5.'
+        : 'Faixa TOEFL deve ser 1 a 6, em passos de 0,5.',
+    );
+  if (language === 'en' && input.timingMode === 'jlpt')
+    jlptFail(
+      'VALIDATION',
+      'O treino TOEFL usa tempo livre; os tempos do JLPT pertencem ao japonês.',
+    );
+  if (
+    input.timingMode !== undefined &&
+    !['untimed', 'jlpt'].includes(input.timingMode)
+  )
+    jlptFail(
+      'VALIDATION',
+      'Escolha sem limite de tempo ou tempo oficial JLPT.',
+    );
   if (input.questions.length > 200)
     jlptFail('VALIDATION', 'Um simulado pode ter no máximo 200 questões.');
   const ids = new Set<string>();
@@ -338,8 +421,10 @@ export function normalizePaper(input: PaperInput): PaperInput {
     };
   });
   const paper: PaperInput = {
+    ...(input.language !== undefined ? { language } : {}),
     title: text(input.title, 'Título', 300),
     level: input.level,
+    ...(input.timingMode !== undefined ? { timingMode: input.timingMode } : {}),
     questions,
     ...(input.description?.trim()
       ? { description: text(input.description, 'Descrição', 4000) }
@@ -360,8 +445,10 @@ export function applyPaperPatch(
   patch: PaperPatch,
 ): PaperInput {
   return normalizePaper({
+    language: patch.language ?? current.language,
     title: patch.title ?? current.title,
     level: patch.level ?? current.level,
+    timingMode: patch.timingMode ?? current.timingMode,
     questions: patch.questions ?? current.questions,
     description:
       patch.description === undefined
@@ -371,13 +458,24 @@ export function applyPaperPatch(
       patch.source === undefined ? current.source : (patch.source ?? undefined),
   });
 }
+/** Papers and attempt snapshots created before timing was configurable keep their timer. */
+export function paperTimingMode(
+  paper: Pick<PaperInput, 'timingMode' | 'language'>,
+) {
+  return (
+    paper.timingMode ??
+    (getContentLanguage(paper) === 'en' ? 'untimed' : 'jlpt')
+  );
+}
 export function validateReady(input: PaperInput): void {
   const paper = normalizePaper(input);
-  for (const skill of JLPT_SKILLS)
+  const requiredSkills: JlptSkill[] =
+    getContentLanguage(paper) === 'en' ? ['reading', 'listening'] : JLPT_SKILLS;
+  for (const skill of requiredSkills)
     if (!paper.questions.some((question) => question.skill === skill))
       jlptFail(
         'VALIDATION',
-        `Inclua pelo menos uma questão de ${SKILL_LABELS[skill]} antes de iniciar.`,
+        `Inclua pelo menos uma questão de ${skillLabel(skill, getContentLanguage(paper))} antes de iniciar.`,
       );
   if (
     paper.questions.some(
@@ -412,7 +510,12 @@ export function startAttempt(input: PaperSnapshot, now: number): AttemptState {
     blockIndex: 0,
     startedAt: now,
     blockStartedAt: now,
-    blockDeadlineAt: now + blocksForLevel(snapshot.level)[0].minutes * 60_000,
+    ...(paperTimingMode(snapshot) === 'jlpt'
+      ? {
+          blockDeadlineAt:
+            now + blocksForLevel(snapshot.level)[0].minutes * 60_000,
+        }
+      : {}),
     lastActionAt: now,
     revision: 0,
     answers: snapshot.questions.map((question) => ({
@@ -451,7 +554,7 @@ export function answerAttempt(
   expectedRevision = state.revision,
 ): AttemptState {
   guardAttempt(state, now, expectedRevision);
-  if (now >= state.blockDeadlineAt)
+  if (state.blockDeadlineAt !== undefined && now >= state.blockDeadlineAt)
     jlptFail(
       'TIME_EXPIRED',
       'O tempo deste bloco terminou. Avance para continuar.',
@@ -503,7 +606,9 @@ export function advanceAttempt(
     ...state,
     blockIndex: next,
     blockStartedAt: now,
-    blockDeadlineAt: now + blocks[next].minutes * 60_000,
+    ...(paperTimingMode(state.snapshot) === 'jlpt'
+      ? { blockDeadlineAt: now + blocks[next].minutes * 60_000 }
+      : {}),
     lastActionAt: now,
     revision: state.revision + 1,
   };

@@ -4,7 +4,11 @@ import type { MutationCtx, QueryCtx } from './_generated/server';
 import type { Doc } from './_generated/dataModel';
 import { jlptPaperValidator } from './jlptValidators';
 import { createForOwner, normalizePaper, validateReady } from './jlptDomain';
-import { JLPT_SKILLS, type PaperInput } from '../../shared/jlpt';
+import {
+  JLPT_SKILLS,
+  paperTimingMode,
+  type PaperInput,
+} from '../../shared/jlpt';
 
 // Deliberately internal and restricted to this development deployment. This is
 // an operator seed, never an application endpoint or a way to provision users.
@@ -195,7 +199,11 @@ export const seed = internalMutation({
   },
   handler: async (ctx, { paper: input, files, ...target }) => {
     const owner = await requireTarget(ctx, target);
-    const normalized = normalizePaper(input);
+    // This historical seed preserves its original official JLPT timing on retries.
+    const normalized = normalizePaper({
+      ...input,
+      timingMode: paperTimingMode(input),
+    });
     validateSeed(normalized);
     const listening = normalized.questions.filter(
       (question) => question.skill === 'listening',
@@ -242,6 +250,7 @@ export const seed = internalMutation({
     if (existing) {
       const comparable = normalizePaper({
         ...existing,
+        timingMode: paperTimingMode(existing),
         source: comparableSeedSource(existing.source),
       });
       if (JSON.stringify(comparable) !== JSON.stringify(paper))

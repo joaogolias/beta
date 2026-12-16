@@ -5,6 +5,7 @@ import { getFunctionName } from 'convex/server';
 import { api } from '../../../backend/convex/_generated/api';
 import type { Id } from '../../../backend/convex/_generated/dataModel';
 import type { QuestSnapshot } from '../../../shared/quests';
+import type { StudyLanguage } from '../../../shared/languages';
 import {
   storySummary,
   type StoryLevel,
@@ -123,11 +124,8 @@ async function setup(data: Data = base()) {
   context = {
     engine,
     online: true,
-    offlineMode: false,
-    switchingMode: false,
-    modeError: null,
-    setOfflineMode: vi.fn(async () => {}),
     assertCanEditLibrary: vi.fn(),
+    requestCatalogRefresh: vi.fn(),
     refresh: vi.fn(async () => {}),
     flushPending: vi.fn(async () => {}),
     retry: vi.fn(),
@@ -136,13 +134,15 @@ async function setup(data: Data = base()) {
   return { engine, disk: () => disk, restart: () => new OfflineEngine(deps) };
 }
 function CatalogProbe({
+  language,
   level,
   status = 'all',
 }: {
+  language?: StudyLanguage;
   level?: StoryLevel;
   status?: 'all' | 'new' | 'completed';
 }) {
-  const value = useStories({ level, status });
+  const value = useStories({ language, level, status });
   useEffect(() => {
     catalog = value;
   }, [value]);
@@ -199,10 +199,131 @@ beforeEach(() => {
 });
 afterEach(async () => {
   for (const tree of trees.splice(0)) await act(async () => tree.unmount());
+  vi.useRealTimers();
   vi.unstubAllGlobals();
 });
 
 describe('story hooks with the durable offline engine', () => {
+  it('opens a downloaded quest reading online without waiting for a network request', async () => {
+    const selected = { ...story('downloaded-target'), contentVersion: 3 };
+    const quest = readingQuest([selected.id]);
+    const h = await setup({ ...base([selected]), quests: [quest] });
+    mocks.client.query.mockImplementation(() => new Promise(() => {}));
+    await render(<QuestStartProbe />);
+    let run: Awaited<ReturnType<typeof startQuest>> | undefined;
+    await act(async () => {
+      run = await startQuest({ id: quest.id as Id<'quests'> });
+    });
+    expect(run).toEqual({
+      kind: 'story',
+      storyId: selected.id,
+      questId: quest.id,
+    });
+    expect(mocks.client.query).not.toHaveBeenCalled();
+    expect(h.disk().queue[0].command).toMatchObject({
+      type: 'story.progress',
+      storyId: selected.id,
+      questId: quest.id,
+      contentVersion: 3,
+    });
+  });
+
+  it('explains that an uncached quest reading needs a download while disconnected', async () => {
+    const quest = readingQuest(['missing-target']);
+    const h = await setup({ ...base(), quests: [quest] });
+    context.online = false;
+    await render(<QuestStartProbe />);
+    await act(async () => {
+      await expect(
+        startQuest({ id: quest.id as Id<'quests'> }),
+      ).rejects.toThrow('ainda não foi baixada');
+    });
+    expect(h.disk().queue).toHaveLength(0);
+    expect(mocks.client.query).not.toHaveBeenCalled();
+  });
+
+  it('times out a missing quest reading and permits another download attempt', async () => {
+    const quest = readingQuest(['missing-target']);
+    await setup({ ...base(), quests: [quest] });
+    mocks.client.query.mockImplementationOnce(() => new Promise(() => {}));
+    await render(<QuestStartProbe />);
+    vi.useFakeTimers();
+    let opening!: ReturnType<typeof startQuest>;
+    await act(async () => {
+      opening = startQuest({ id: quest.id as Id<'quests'> });
+    });
+    const failure = expect(opening).rejects.toThrow('A conexão demorou');
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(8_000);
+      await failure;
+    });
+    const selected = { ...story('missing-target'), questId: quest.id };
+    mocks.client.query.mockResolvedValueOnce({
+      story: selected,
+      progress: null,
+      quest,
+    });
+    await act(async () => {
+      await expect(
+        startQuest({ id: quest.id as Id<'quests'> }),
+      ).resolves.toEqual({
+        kind: 'story',
+        storyId: selected.id,
+        questId: quest.id,
+      });
+    });
+    expect(mocks.client.query).toHaveBeenCalledTimes(2);
+  });
+
+  it('saves answers immediately after losing connectivity and keeps the edition on reconnection', async () => {
+    const selected = { ...story(), contentVersion: 3 };
+    const h = await setup(base([selected]));
+    context.online = false;
+    const tree = await render(<ReaderProbe id={selected.id} />);
+    await act(async () => reader.answer('q1', 'a'));
+    expect(reader.progress?.answers[0].optionId).toBe('a');
+    expect(h.disk().queue[0].command).toMatchObject({
+      type: 'story.answer',
+      contentVersion: 3,
+    });
+    const request = deferred<{ story: StoryRecord; progress: null }>();
+    mocks.client.query.mockReturnValueOnce(request.promise);
+    context = { ...context, online: true };
+    await act(async () => tree.update(<ReaderProbe id={selected.id} />));
+    expect(reader.loading).toBe(false);
+    expect(reader.story).toEqual(selected);
+    await act(async () => reader.complete());
+    expect(reader.progress?.completedAt).toBeDefined();
+    await act(async () =>
+      request.resolve({
+        story: { ...selected, contentVersion: 4, title: 'Updated edition' },
+        progress: null,
+      }),
+    );
+    expect(reader.story).toEqual(selected);
+    expect(reader.progress?.answers[0].optionId).toBe('a');
+    expect(h.disk().queue).toHaveLength(2);
+    expect(
+      h
+        .disk()
+        .queue.every(
+          ({ command }) =>
+            'contentVersion' in command && command.contentVersion === 3,
+        ),
+    ).toBe(true);
+  });
+  it('filters downloaded stories by language and clears the previous catalogue on language changes', async () => {
+    const japanese = story('japanese');
+    const english = { ...story('english', '3.5'), language: 'en' as const };
+    await setup(base([japanese, english]));
+    context.online = false;
+    const tree = await render(<CatalogProbe language="ja" />);
+    expect(catalog.items.map((item) => item.id)).toEqual(['japanese']);
+    await act(async () => tree.update(<CatalogProbe language="en" />));
+    expect(catalog.items.map((item) => item.id)).toEqual(['english']);
+    expect(mocks.client.query).not.toHaveBeenCalled();
+  });
+
   it('downloads an older selected story and retains it across a catalogue refresh until its quest start is journaled', async () => {
     const quest = readingQuest(['older-story']);
     const freshCatalogue = {
@@ -363,7 +484,7 @@ describe('story hooks with the durable offline engine', () => {
       ...base([quest, global, questOnly]),
       storyProgress: [{ ...finished(global.id), questId: 'quest-one' }],
     });
-    context = { ...context, online: false, offlineMode: true };
+    context = { ...context, online: false };
     await render(<CatalogProbe status="new" />);
     expect(catalog.items.map((item) => item.id)).toEqual([global.id]);
     expect(catalog.items[0].title).toBe(global.title);
@@ -596,7 +717,6 @@ describe('story hooks with the durable offline engine', () => {
       ...context,
       engine: restarted,
       online: false,
-      offlineMode: true,
     };
     mocks.client.query.mockClear();
     await render(<ReaderProbe id={downloaded.id} />);
@@ -622,7 +742,7 @@ describe('story hooks with the durable offline engine', () => {
     expect(h.disk().base.stories?.map((s) => s.id)).toEqual(['current']);
   });
 
-  it('reconciles the latest edition before exposing a never-started cached story online', async () => {
+  it('opens a downloaded edition immediately and preserves it when a newer edition arrives in the background', async () => {
     const original = { ...story(), contentVersion: 1 };
     const edited = {
       ...original,
@@ -634,14 +754,14 @@ describe('story hooks with the durable offline engine', () => {
     const request = deferred<{ story: StoryRecord; progress: null }>();
     mocks.client.query.mockReturnValueOnce(request.promise);
     await render(<ReaderProbe id={original.id} />);
-    expect(reader.loading).toBe(true);
-    expect(reader.story).toBeUndefined();
+    expect(reader.loading).toBe(false);
+    expect(reader.story).toEqual(original);
     expect(h.disk().queue).toHaveLength(0);
     await act(async () => request.resolve({ story: edited, progress: null }));
     expect(reader.loading).toBe(false);
-    expect(reader.story).toEqual(edited);
+    expect(reader.story).toEqual(original);
     await act(async () => reader.saveParagraph(0));
-    expect(h.disk().queue[0].command).toMatchObject({ contentVersion: 2 });
+    expect(h.disk().queue[0].command).toMatchObject({ contentVersion: 1 });
   });
 
   it('opens an already started story immediately while its remote query is pending', async () => {
@@ -687,7 +807,7 @@ describe('story hooks with the durable offline engine', () => {
     const request = deferred<{ story: StoryRecord; progress: null }>();
     mocks.client.query.mockReturnValueOnce(request.promise);
     await render(<ReaderProbe id={s.id} />);
-    expect(reader.loading).toBe(true);
+    expect(reader.loading).toBe(false);
     await act(async () => request.reject(new Error('Conexão interrompida')));
     expect(reader.loading).toBe(false);
     expect(reader.story).toEqual(s);
@@ -695,7 +815,7 @@ describe('story hooks with the durable offline engine', () => {
     expect(h.disk().queue).toHaveLength(0);
   });
 
-  it('opens cached text when switching offline and ignores the interrupted online edition lookup', async () => {
+  it('keeps cached text available when the connection drops and ignores the interrupted lookup', async () => {
     const original = { ...story(), contentVersion: 1 };
     const edited = {
       ...original,
@@ -707,8 +827,8 @@ describe('story hooks with the durable offline engine', () => {
     const request = deferred<{ story: StoryRecord; progress: null }>();
     mocks.client.query.mockReturnValueOnce(request.promise);
     const tree = await render(<ReaderProbe id={original.id} />);
-    expect(reader.loading).toBe(true);
-    context = { ...context, offlineMode: true };
+    expect(reader.loading).toBe(false);
+    context = { ...context, online: false };
     await act(async () => tree.update(<ReaderProbe id={original.id} />));
     expect(reader.loading).toBe(false);
     expect(reader.story).toEqual(original);
@@ -740,7 +860,7 @@ describe('story hooks with the durable offline engine', () => {
     expect(mocks.client.query).not.toHaveBeenCalled();
   });
 
-  it('paginates cached stories without making a network request in explicit offline mode', async () => {
+  it('paginates cached stories without making a network request while disconnected', async () => {
     await setup(
       base(
         Array.from({ length: 23 }, (_, index) =>
@@ -748,7 +868,7 @@ describe('story hooks with the durable offline engine', () => {
         ),
       ),
     );
-    context = { ...context, online: false, offlineMode: true };
+    context = { ...context, online: false };
     await render(<CatalogProbe level="N4" />);
     expect(catalog.items).toHaveLength(20);
     expect(catalog.hasMore).toBe(true);
